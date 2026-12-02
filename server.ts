@@ -1,3 +1,5 @@
+import { chmod, mkdir, readFile, rename, writeFile } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import {
   cliCommand,
   defineCli,
@@ -135,27 +137,57 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
   const gateway = options?.gateway ?? createTsYouTrackGateway();
 
   return async function plugin(bb: BbPluginApi) {
-    const settings = bb.settings.define({
-      instanceTokensJson: {
-        type: "string",
-        label: "YouTrack instance tokens (managed)",
-        description:
-          "Server-only JSON map of YouTrack instance IDs to Permanent Tokens. Managed through Settings or CLI; never exposed to the frontend.",
-        secret: true,
-      },
-    });
-
     const db = bb.storage.database();
     bb.storage.migrate(db, [...MIGRATIONS]);
     const store = new YouTrackStore(db);
+
+    const dbPath = typeof db.name === "string" ? db.name : "";
+    const isFileBackedDb = Boolean(dbPath && dbPath !== ":memory:");
+    const secretsDir = isFileBackedDb ? join(dirname(dbPath), "secrets") : null;
+    const tokensFilePath = secretsDir ? join(secretsDir, "tokens.json") : null;
+    const legacyTokensFilePath = secretsDir ? join(secretsDir, "instanceTokensJson") : null;
+    let memoryTokenMap: Record<string, string> = {};
 
     const enqueueSecretWrite = createSerialQueue();
     const inFlightSummaries = new Map<string, Promise<IssueAiSummary>>();
     let disposed = false;
 
+    async function persistTokenMap(map: Record<string, string>): Promise<void> {
+      if (!secretsDir || !tokensFilePath) {
+        memoryTokenMap = { ...map };
+        return;
+      }
+      await mkdir(secretsDir, { recursive: true, mode: 0o700 });
+      await chmod(secretsDir, 0o700).catch(() => undefined);
+      const tmpPath = `${tokensFilePath}.tmp-${process.pid}-${Date.now()}`;
+      await writeFile(tmpPath, JSON.stringify(map), { encoding: "utf8", mode: 0o600 });
+      await chmod(tmpPath, 0o600).catch(() => undefined);
+      await rename(tmpPath, tokensFilePath);
+    }
+
     async function readTokenMap(): Promise<Record<string, string>> {
-      const current = await settings.get();
-      return parseTokenMap(current.instanceTokensJson);
+      if (!tokensFilePath) {
+        return { ...memoryTokenMap };
+      }
+      try {
+        const raw = await readFile(tokensFilePath, "utf8");
+        return parseTokenMap(raw);
+      } catch {
+        // Migrate existing secret once from legacy bb.settings file if present.
+        if (legacyTokensFilePath) {
+          try {
+            const legacyRaw = await readFile(legacyTokensFilePath, "utf8");
+            const migrated = parseTokenMap(legacyRaw);
+            if (Object.keys(migrated).length > 0) {
+              await persistTokenMap(migrated).catch(() => undefined);
+            }
+            return migrated;
+          } catch {
+            return {};
+          }
+        }
+        return {};
+      }
     }
 
     async function writeInstanceToken(
@@ -169,9 +201,7 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
         } else {
           map[instanceId] = token.trim();
         }
-        await settings.experimental_set({
-          instanceTokensJson: JSON.stringify(map),
-        });
+        await persistTokenMap(map);
       });
     }
 
