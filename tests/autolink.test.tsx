@@ -132,10 +132,10 @@ describe("YouTrack DOM autolinkifier", () => {
       <aside><div class="thread-title">DEV-101 in aside</div></aside>
       <nav><span>DEV-102 in nav</span></nav>
       <div role="navigation"><span>DEV-103 in role=navigation</span></div>
-      <div data-sidebar="true"><span>DEV-104 in data-sidebar</span></div>
+      <div data-sidebar="sidebar"><span>DEV-104 in data-sidebar=sidebar</span></div>
       <div data-slot="sidebar"><span>DEV-105 in data-slot=sidebar</span></div>
       <div class="outside-main">DEV-106 outside main</div>
-      <main>
+      <main data-sidebar="inset">
         <p id="in-main">Mention DEV-200 inside main.</p>
         <nav><span>DEV-201 in nested nav</span></nav>
       </main>
@@ -154,7 +154,7 @@ describe("YouTrack DOM autolinkifier", () => {
     expect(container.querySelector("aside [data-bb-youtrack-link]")).toBeNull();
     expect(container.querySelector("nav [data-bb-youtrack-link]")).toBeNull();
     expect(container.querySelector("[role='navigation'] [data-bb-youtrack-link]")).toBeNull();
-    expect(container.querySelector("[data-sidebar] [data-bb-youtrack-link]")).toBeNull();
+    expect(container.querySelector("[data-sidebar='sidebar'] [data-bb-youtrack-link]")).toBeNull();
     expect(container.querySelector("[data-slot='sidebar'] [data-bb-youtrack-link]")).toBeNull();
     expect(container.querySelector(".outside-main [data-bb-youtrack-link]")).toBeNull();
 
