@@ -241,6 +241,71 @@ describe("YouTrack DOM autolinkifier", () => {
     expect(re).not.toBeNull();
     expect("DEVOPS-12 DEV-3 UTF-8 fooDEV-4".match(re!)).toEqual(["DEVOPS-12", "DEV-3"]);
   });
+
+  it("prefetches autolinked issues ahead of hover and live-updates tooltip from excerpt+loader to AI summary", async () => {
+    vi.useFakeTimers();
+    const bridge = new AutolinkBridge();
+    const prefetched: Array<{ instanceId: string; issueIds: string[] }> = [];
+    let summaryReady = false;
+
+    bridge.setIssuePrefetcher((instanceId, issueIds) => {
+      prefetched.push({ instanceId, issueIds });
+    });
+    bridge.setPreviewFetcher(async (_instanceId, issueId) => ({
+      found: true,
+      instanceId: "work",
+      instanceName: "Work",
+      issueId,
+      summary: "Investigate login",
+      state: "Open",
+      type: "Bug",
+      priority: "Major",
+      assignee: "Alice",
+      resolved: false,
+      url: `https://youtrack.example.com/issue/${issueId}`,
+      aiSummary: summaryReady ? "AI summary ready now." : null,
+      descriptionExcerpt: "Login fails after password reset.",
+      summaryEnabled: true,
+      summaryPending: !summaryReady,
+    }));
+    bridge.setActiveScope({
+      threadId: "thr_1",
+      instanceId: "work",
+      baseUrl: "https://youtrack.example.com",
+      projectShortNames: ["DEV"],
+    });
+
+    const container = document.createElement("div");
+    container.innerHTML = `<p>See DEV-10 and DEV-20 and DEV-10 again.</p>`;
+    document.body.appendChild(container);
+
+    const dispose = mountYouTrackAutolink({
+      bridge,
+      root: container,
+      signal: new AbortController().signal,
+    });
+
+    await vi.advanceTimersByTimeAsync(250);
+    expect(prefetched).toEqual([{ instanceId: "work", issueIds: ["DEV-10", "DEV-20"] }]);
+
+    const link = container.querySelector<HTMLElement>("[data-bb-youtrack-link='DEV-10']")!;
+    link.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    await vi.advanceTimersByTimeAsync(150);
+
+    const tooltip = document.querySelector("[data-bb-youtrack-tooltip]");
+    expect(tooltip?.textContent).toContain("Login fails after password reset.");
+    expect(tooltip?.querySelector("[data-bb-youtrack-summary-loading]")).not.toBeNull();
+
+    // Server finishes generating AI summary -> open tooltip updates in place
+    summaryReady = true;
+    bridge.notifyPreviewInvalidated();
+    await vi.advanceTimersByTimeAsync(20);
+
+    expect(tooltip?.textContent).toContain("AI summary ready now.");
+    expect(tooltip?.querySelector("[data-bb-youtrack-summary-loading]")).toBeNull();
+
+    dispose();
+  });
 });
 
 describe("bb-plugin-youtrack frontend app registration", () => {

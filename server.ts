@@ -206,6 +206,7 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
         runRpc(() => workspace.getIssue(input, ctx.experimental_signal)),
       issue_preview: (input, ctx) =>
         runRpc(() => workspace.getIssuePreview(input, ctx.experimental_signal)),
+      issues_prefetch: (input) => runRpc(() => workspace.prefetchIssues(input)),
     });
 
     bb.http.route(

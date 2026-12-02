@@ -12,24 +12,31 @@ export interface ActiveAutolinkScope {
 export interface AutolinkTooltipLabels {
   loading: string;
   hint: string;
+  generatingSummary?: string;
 }
 
 type PanelOpener = (instanceId: string, issueId: string) => boolean;
 type PreviewFetcher = (instanceId: string, issueId: string) => Promise<IssuePreview>;
+type IssuePrefetcher = (instanceId: string, issueIds: string[]) => void;
 type ExternalOpener = (url: string) => boolean;
 type FallbackNavigator = (instanceId: string, issueId: string) => void;
 type ScopeListener = (scope: ActiveAutolinkScope | null) => void;
+type PreviewInvalidationListener = () => void;
 
 const HOVER_DELAY_MS = 120;
+const PREFETCH_DEBOUNCE_MS = 200;
+const PREFETCH_BATCH_LIMIT = 20;
+const SUMMARY_POLL_INTERVAL_MS = 2_500;
 const PREVIEW_CACHE_TTL_MS = 60_000;
 const PENDING_SUMMARY_CACHE_TTL_MS = 4_000;
 const TOOLTIP_MARGIN_PX = 8;
 const TOOLTIP_OFFSET_PX = 6;
 const TOOLTIP_MAX_WIDTH_PX = 360;
 
-const DEFAULT_TOOLTIP_LABELS: AutolinkTooltipLabels = {
+const DEFAULT_TOOLTIP_LABELS: Required<AutolinkTooltipLabels> = {
   loading: "Loading…",
   hint: "Click to open · Cmd/Ctrl+Click for YouTrack",
+  generatingSummary: "Generating summary…",
 };
 
 const SKIP_SELECTOR = [
@@ -87,8 +94,10 @@ export function buildIssueCodeRegex(projectShortNames: readonly string[]): RegEx
 export class AutolinkBridge {
   private activeScope: ActiveAutolinkScope | null = null;
   private readonly scopeListeners = new Set<ScopeListener>();
+  private readonly previewInvalidationListeners = new Set<PreviewInvalidationListener>();
   private readonly panelOpeners = new Map<string, PanelOpener>();
   private previewFetcher: PreviewFetcher | null = null;
+  private issuePrefetcher: IssuePrefetcher | null = null;
   private externalOpener: ExternalOpener | null = null;
   private fallbackNavigator: FallbackNavigator | null = null;
 
@@ -130,6 +139,28 @@ export class AutolinkBridge {
 
   setPreviewFetcher(fetcher: PreviewFetcher | null): void {
     this.previewFetcher = fetcher;
+  }
+
+  setIssuePrefetcher(prefetcher: IssuePrefetcher | null): void {
+    this.issuePrefetcher = prefetcher;
+  }
+
+  prefetchIssues(instanceId: string, issueIds: string[]): void {
+    if (!this.issuePrefetcher || issueIds.length === 0) return;
+    this.issuePrefetcher(instanceId, issueIds);
+  }
+
+  subscribePreviewInvalidation(listener: PreviewInvalidationListener): () => void {
+    this.previewInvalidationListeners.add(listener);
+    return () => {
+      this.previewInvalidationListeners.delete(listener);
+    };
+  }
+
+  notifyPreviewInvalidated(): void {
+    for (const listener of this.previewInvalidationListeners) {
+      listener();
+    }
   }
 
   setExternalOpener(opener: ExternalOpener | null): void {
@@ -208,6 +239,7 @@ export function linkifySubtree(
   root: Node,
   scope: ActiveAutolinkScope,
   regex: RegExp,
+  collectedIds?: Set<string>,
 ): number {
   const doc = root.ownerDocument ?? (root instanceof Document ? root : document);
   const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
@@ -266,6 +298,7 @@ export function linkifySubtree(
 
       lastIndex = index + issueId.length;
       linkedCount += 1;
+      collectedIds?.add(issueId);
     }
 
     if (matched) {
@@ -286,6 +319,11 @@ interface TooltipController {
   dispose(): void;
 }
 
+function isSummaryPending(preview: IssuePreview | null): boolean {
+  if (!preview || preview.aiSummary) return false;
+  return Boolean(preview.summaryPending || preview.summaryEnabled);
+}
+
 function createTooltipController(
   doc: Document,
   bridge: AutolinkBridge,
@@ -294,19 +332,28 @@ function createTooltipController(
   const previewCache = new Map<string, { preview: IssuePreview; expiresAt: number }>();
   let disposed = false;
   let hoverTimer: ReturnType<typeof setTimeout> | null = null;
+  let pollTimer: ReturnType<typeof setTimeout> | null = null;
   let tooltipEl: HTMLDivElement | null = null;
   let activeTarget: HTMLElement | null = null;
+  let activeKey: { instanceId: string; issueId: string } | null = null;
+  let activePreview: IssuePreview | null = null;
 
-  function clearHoverTimer(): void {
+  function clearTimers(): void {
     if (hoverTimer !== null) {
       clearTimeout(hoverTimer);
       hoverTimer = null;
     }
+    if (pollTimer !== null) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
   }
 
   function hide(): void {
-    clearHoverTimer();
+    clearTimers();
     activeTarget = null;
+    activeKey = null;
+    activePreview = null;
     if (tooltipEl) {
       tooltipEl.remove();
       tooltipEl = null;
@@ -315,6 +362,7 @@ function createTooltipController(
 
   function render(target: HTMLElement, preview: IssuePreview | null, issueId: string): void {
     if (disposed || activeTarget !== target || !target.isConnected) return;
+    activePreview = preview;
     if (!tooltipEl) {
       tooltipEl = doc.createElement("div");
       tooltipEl.className = "bb-yt-tooltip";
@@ -324,6 +372,7 @@ function createTooltipController(
     }
 
     tooltipEl.textContent = "";
+    const labels = getLabels();
 
     const titleLine = doc.createElement("div");
     titleLine.style.fontWeight = "600";
@@ -343,16 +392,29 @@ function createTooltipController(
     if (metaParts.length > 0) {
       metaLine.textContent = metaParts.join(" · ");
     } else {
-      const labels = getLabels();
       metaLine.textContent = preview === null ? labels.loading : labels.hint;
     }
     tooltipEl.appendChild(metaLine);
 
-    if (preview?.aiSummary) {
+    const bodyText = preview?.aiSummary || preview?.descriptionExcerpt || null;
+    if (bodyText) {
       const summaryEl = doc.createElement("div");
       summaryEl.className = "bb-yt-tooltip-summary";
-      summaryEl.textContent = preview.aiSummary;
+      summaryEl.textContent = bodyText;
       tooltipEl.appendChild(summaryEl);
+    }
+
+    if (isSummaryPending(preview)) {
+      const statusEl = doc.createElement("div");
+      statusEl.className = "bb-yt-tooltip-status";
+      statusEl.setAttribute("data-bb-youtrack-summary-loading", "");
+      const dot = doc.createElement("span");
+      dot.className = "bb-yt-tooltip-dot";
+      const text = doc.createElement("span");
+      text.textContent = labels.generatingSummary ?? DEFAULT_TOOLTIP_LABELS.generatingSummary;
+      statusEl.appendChild(dot);
+      statusEl.appendChild(text);
+      tooltipEl.appendChild(statusEl);
     }
 
     const rect = target.getBoundingClientRect();
@@ -366,6 +428,34 @@ function createTooltipController(
     tooltipEl.style.left = `${left}px`;
   }
 
+  function schedulePendingPoll(target: HTMLElement, instanceId: string, issueId: string): void {
+    if (pollTimer !== null || disposed || activeTarget !== target) return;
+    pollTimer = setTimeout(() => {
+      pollTimer = null;
+      if (disposed || activeTarget !== target) return;
+      void fetchAndRender(target, instanceId, issueId);
+    }, SUMMARY_POLL_INTERVAL_MS);
+  }
+
+  async function fetchAndRender(
+    target: HTMLElement,
+    instanceId: string,
+    issueId: string,
+  ): Promise<void> {
+    const cacheKey = `${instanceId}::${issueId}`;
+    const preview = await bridge.fetchPreview(instanceId, issueId);
+    if (!preview || disposed) return;
+    const pending = isSummaryPending(preview);
+    const ttlMs = pending ? PENDING_SUMMARY_CACHE_TTL_MS : PREVIEW_CACHE_TTL_MS;
+    previewCache.set(cacheKey, { preview, expiresAt: Date.now() + ttlMs });
+    if (activeTarget === target) {
+      render(target, preview, issueId);
+      if (pending) {
+        schedulePendingPoll(target, instanceId, issueId);
+      }
+    }
+  }
+
   function showFor(target: HTMLElement): void {
     if (disposed || activeTarget === target) return;
 
@@ -374,31 +464,37 @@ function createTooltipController(
     if (!issueId || !instanceId) return;
 
     activeTarget = target;
-    clearHoverTimer();
+    activeKey = { instanceId, issueId };
+    clearTimers();
 
     const cacheKey = `${instanceId}::${issueId}`;
     const cached = previewCache.get(cacheKey);
     if (cached && cached.expiresAt > Date.now()) {
       render(target, cached.preview, issueId);
+      if (isSummaryPending(cached.preview)) {
+        schedulePendingPoll(target, instanceId, issueId);
+      }
       return;
     }
 
     render(target, cached?.preview ?? null, issueId);
     hoverTimer = setTimeout(() => {
       hoverTimer = null;
-      void bridge.fetchPreview(instanceId, issueId).then((preview) => {
-        if (!preview || disposed) return;
-        const ttlMs =
-          !preview.aiSummary && preview.summaryEnabled
-            ? PENDING_SUMMARY_CACHE_TTL_MS
-            : PREVIEW_CACHE_TTL_MS;
-        previewCache.set(cacheKey, { preview, expiresAt: Date.now() + ttlMs });
-        if (activeTarget === target) {
-          render(target, preview, issueId);
-        }
-      });
+      void fetchAndRender(target, instanceId, issueId);
     }, HOVER_DELAY_MS);
   }
+
+  const unsubscribeInvalidation = bridge.subscribePreviewInvalidation(() => {
+    if (disposed) return;
+    previewCache.clear();
+    if (!activeTarget || !activeKey || !activeTarget.isConnected) return;
+    if (activePreview && !isSummaryPending(activePreview)) return;
+    if (pollTimer !== null) {
+      clearTimeout(pollTimer);
+      pollTimer = null;
+    }
+    void fetchAndRender(activeTarget, activeKey.instanceId, activeKey.issueId);
+  });
 
   function hideIfTarget(target: HTMLElement): void {
     if (target !== activeTarget) return;
@@ -408,6 +504,7 @@ function createTooltipController(
   function dispose(): void {
     if (disposed) return;
     disposed = true;
+    unsubscribeInvalidation();
     hide();
     previewCache.clear();
   }
@@ -432,9 +529,42 @@ export function mountYouTrackAutolink(options: MountAutolinkOptions): () => void
   root.style.setProperty("--bb-yt-icon-mask", resolveIconMaskUrl());
 
   const tooltip = createTooltipController(doc, bridge, getLabels);
+  const prefetchedKeys = new Set<string>();
+  const pendingPrefetch = new Map<string, Set<string>>();
   let disposed = false;
   let rafId: number | null = null;
+  let prefetchTimer: ReturnType<typeof setTimeout> | null = null;
   let lastScopeKey = "";
+
+  function flushPrefetch(): void {
+    prefetchTimer = null;
+    if (disposed || pendingPrefetch.size === 0) return;
+    for (const [instanceId, ids] of pendingPrefetch.entries()) {
+      const batch = Array.from(ids).slice(0, PREFETCH_BATCH_LIMIT);
+      if (batch.length > 0) {
+        bridge.prefetchIssues(instanceId, batch);
+      }
+    }
+    pendingPrefetch.clear();
+  }
+
+  function queuePrefetch(instanceId: string, issueIds: ReadonlySet<string>): void {
+    let added = false;
+    for (const issueId of issueIds) {
+      const key = `${instanceId}::${issueId}`;
+      if (prefetchedKeys.has(key)) continue;
+      prefetchedKeys.add(key);
+      let bucket = pendingPrefetch.get(instanceId);
+      if (!bucket) {
+        bucket = new Set();
+        pendingPrefetch.set(instanceId, bucket);
+      }
+      bucket.add(issueId);
+      added = true;
+    }
+    if (!added || prefetchTimer !== null) return;
+    prefetchTimer = setTimeout(flushPrefetch, PREFETCH_DEBOUNCE_MS);
+  }
 
   function rescan(): void {
     if (disposed) return;
@@ -455,8 +585,12 @@ export function mountYouTrackAutolink(options: MountAutolinkOptions): () => void
 
     const regex = buildIssueCodeRegex(scope.projectShortNames);
     if (!regex) return;
+    const foundIds = new Set<string>();
     for (const scanRoot of resolveScanRoots(root)) {
-      linkifySubtree(scanRoot, scope, regex);
+      linkifySubtree(scanRoot, scope, regex, foundIds);
+    }
+    if (foundIds.size > 0) {
+      queuePrefetch(scope.instanceId, foundIds);
     }
   }
 
@@ -555,6 +689,12 @@ export function mountYouTrackAutolink(options: MountAutolinkOptions): () => void
       cancelAnimationFrame(rafId);
       rafId = null;
     }
+    if (prefetchTimer !== null) {
+      clearTimeout(prefetchTimer);
+      prefetchTimer = null;
+    }
+    pendingPrefetch.clear();
+    prefetchedKeys.clear();
     tooltip.dispose();
     observer.disconnect();
     unsubscribeScope();

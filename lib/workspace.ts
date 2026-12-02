@@ -31,6 +31,7 @@ import type {
 } from "./rpc-contract";
 import type { StoredInstanceRow, YouTrackStore } from "./store";
 import {
+  buildDescriptionExcerpt,
   IssueSummaryService,
   type SummaryRunner,
   type SummarySettingsPatch,
@@ -641,13 +642,14 @@ export class YouTrackWorkspace {
     const fallbackUrl = buildIssueUrl(inst.baseUrl, normalized);
     const cached = this.store.getCachedIssue(args.instanceId, normalized);
 
-    if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
-      const { aiSummary, summaryEnabled } = this.summaryService.resolveForPreview({
-        instanceId: args.instanceId,
-        issueId: normalized,
-        detail: cached.detail,
-        updatedAt: cached.detail?.updatedAt ?? null,
-      });
+    if (cached && cached.detail && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+      const { aiSummary, summaryEnabled, summaryPending } =
+        this.summaryService.resolveForPreview({
+          instanceId: args.instanceId,
+          issueId: normalized,
+          detail: cached.detail,
+          updatedAt: cached.detail.updatedAt,
+        });
       return {
         found: true,
         instanceId: inst.id,
@@ -661,7 +663,9 @@ export class YouTrackWorkspace {
         resolved: cached.resolved,
         url: cached.url,
         aiSummary,
+        descriptionExcerpt: buildDescriptionExcerpt(cached.detail.description),
         summaryEnabled,
+        summaryPending,
       };
     }
 
@@ -684,16 +688,19 @@ export class YouTrackWorkspace {
         resolved: cached?.resolved ?? null,
         url: fallbackUrl,
         aiSummary: null,
+        descriptionExcerpt: null,
         summaryEnabled: Boolean(settings.enabled && settings.providerId && settings.model),
+        summaryPending: false,
       };
     }
 
-    const { aiSummary, summaryEnabled } = this.summaryService.resolveForPreview({
-      instanceId: args.instanceId,
-      issueId: detail.id,
-      detail,
-      updatedAt: detail.updatedAt,
-    });
+    const { aiSummary, summaryEnabled, summaryPending } =
+      this.summaryService.resolveForPreview({
+        instanceId: args.instanceId,
+        issueId: detail.id,
+        detail,
+        updatedAt: detail.updatedAt,
+      });
     return {
       found: true,
       instanceId: inst.id,
@@ -707,8 +714,28 @@ export class YouTrackWorkspace {
       resolved: detail.resolved,
       url: detail.url,
       aiSummary,
+      descriptionExcerpt: buildDescriptionExcerpt(detail.description),
       summaryEnabled,
+      summaryPending,
     };
+  }
+
+  prefetchIssues(args: { instanceId: string; issueIds: readonly string[] }): { queued: number } {
+    if (this.disposed) return { queued: 0 };
+    const inst = this.store.getInstance(args.instanceId);
+    if (!inst) return { queued: 0 };
+
+    const seen = new Set<string>();
+    let queued = 0;
+    for (const rawId of args.issueIds) {
+      const normalized = normalizeIssueId(rawId);
+      if (!normalized || seen.has(normalized)) continue;
+      seen.add(normalized);
+      this.warmIssueCacheInBackground(inst.id, normalized);
+      queued += 1;
+      if (queued >= 20) break;
+    }
+    return { queued };
   }
 
   getSummarySettings(): SummarySettings {
@@ -1167,6 +1194,7 @@ export class YouTrackWorkspace {
       .then(({ detail }) => {
         if (detail && !this.disposed) {
           this.notify("issue-cached", [`issue:${instanceId}:${issueId}`]);
+          this.summaryService.triggerBackground(instanceId, detail.id);
         }
       })
       .catch(() => undefined);

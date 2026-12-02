@@ -801,6 +801,20 @@ describe("bb-plugin-youtrack server", () => {
     expect(tplCliReset.exitCode).toBe(0);
     expect(JSON.parse(tplCliReset.stdout).settings.promptTemplate).toBeNull();
 
+    // issues_prefetch warms issue cache and queues background summary generation ahead of hover
+    const prefetchRes = (await harness.behavior.callRpc("issues_prefetch", {
+      instanceId: "work",
+      issueIds: ["DEV-123", "DEV-123", "OPS-1"],
+    })) as { queued: number };
+    expect(prefetchRes.queued).toBe(2);
+
+    const previewWithExcerpt = (await harness.behavior.callRpc("issue_preview", {
+      instanceId: "work",
+      issueId: "DEV-123",
+    })) as { descriptionExcerpt?: string | null; summaryPending?: boolean };
+    expect(previewWithExcerpt.descriptionExcerpt).toContain("Detailed description");
+    expect(previewWithExcerpt.summaryPending).toBe(false);
+
     await harness.lifecycle.dispose();
   });
 });

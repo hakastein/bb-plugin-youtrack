@@ -160,10 +160,31 @@ export function normalizeGeneratedSummary(raw: string | null | undefined): strin
     .trim();
 }
 
+export function buildDescriptionExcerpt(
+  description: string | null | undefined,
+  maxChars = 240,
+): string | null {
+  if (!description) return null;
+  const plain = description
+    .replace(/!\[[^\]]*\]\([^)]*\)/g, "")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/```[\s\S]*?```/g, " ")
+    .replace(/[`*_>#~]/g, "")
+    .replace(/\s+/g, " ")
+    .trim();
+  if (!plain) return null;
+  if (plain.length <= maxChars) return plain;
+  return `${plain.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+const MAX_CONCURRENT_BACKGROUND_SUMMARIES = 2;
+
 export class IssueSummaryService {
   private readonly deps: IssueSummaryServiceDeps;
   private readonly inFlight = new Map<string, Promise<IssueAiSummary>>();
   private readonly backgroundPending = new Set<string>();
+  private readonly backgroundQueue: Array<() => Promise<void>> = [];
+  private activeBackgroundCount = 0;
   private disposed = false;
 
   constructor(deps: IssueSummaryServiceDeps) {
@@ -278,7 +299,7 @@ export class IssueSummaryService {
     issueId: string;
     detail: YouTrackIssueDetail | null;
     updatedAt: number | null;
-  }): { aiSummary: string | null; summaryEnabled: boolean } {
+  }): { aiSummary: string | null; summaryEnabled: boolean; summaryPending: boolean } {
     const settings = this.deps.store.getSummarySettings();
     const summaryEnabled = Boolean(settings.enabled && settings.providerId && settings.model);
     const effectiveUpdatedAt = args.updatedAt ?? args.detail?.updatedAt ?? null;
@@ -289,12 +310,14 @@ export class IssueSummaryService {
       settings,
     );
     const directShort = args.detail ? buildDirectShortSummary(args.detail) : null;
-    if (!fresh && directShort === null && summaryEnabled) {
+    const summaryPending = Boolean(summaryEnabled && !fresh && directShort === null);
+    if (summaryPending) {
       this.triggerBackground(args.instanceId, args.issueId);
     }
     return {
       aiSummary: cached && fresh ? cached.summary : directShort || null,
       summaryEnabled,
+      summaryPending,
     };
   }
 
@@ -335,26 +358,44 @@ export class IssueSummaryService {
     if (this.inFlight.has(key) || this.backgroundPending.has(key)) return;
 
     this.backgroundPending.add(key);
-    void this.deps
-      .fetchIssueDetail(instanceId, issueId, { refresh: false })
-      .then(({ detail }) => {
+    this.backgroundQueue.push(async () => {
+      try {
+        const { detail } = await this.deps.fetchIssueDetail(instanceId, issueId, {
+          refresh: false,
+        });
         if (!detail || this.disposed) return;
         if (buildDirectShortSummary(detail) !== null) return;
         const { fresh } = this.readCurrentCachedSummary(instanceId, detail.id, detail.updatedAt);
         if (fresh) return;
-        return this.runGeneration(instanceId, detail.id, detail);
-      })
-      .catch((cause) => {
+        await this.runGeneration(instanceId, detail.id, detail);
+      } catch (cause) {
         if (this.disposed) return;
         this.deps.onBackgroundError?.(instanceId, issueId, cause);
-      })
-      .finally(() => {
+      } finally {
         this.backgroundPending.delete(key);
-      });
+      }
+    });
+    this.drainBackgroundQueue();
   }
 
   dispose(): void {
     this.disposed = true;
+    this.backgroundQueue.length = 0;
+  }
+
+  private drainBackgroundQueue(): void {
+    while (
+      !this.disposed &&
+      this.activeBackgroundCount < MAX_CONCURRENT_BACKGROUND_SUMMARIES &&
+      this.backgroundQueue.length > 0
+    ) {
+      const task = this.backgroundQueue.shift()!;
+      this.activeBackgroundCount += 1;
+      void task().finally(() => {
+        this.activeBackgroundCount -= 1;
+        this.drainBackgroundQueue();
+      });
+    }
   }
 
   private readCurrentCachedSummary(

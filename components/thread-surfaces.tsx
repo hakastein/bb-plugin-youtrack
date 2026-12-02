@@ -5,6 +5,7 @@ import {
   experimental_useRpcKeyedQuery,
   useBbContext,
   useBbNavigate,
+  useRealtime,
   useRpc,
   type ExperimentalThreadContextCardProps,
   type ExperimentalThreadRowMetadataDataInput,
@@ -20,7 +21,7 @@ import { Icon } from "@/components/ui/icon";
 import { autolinkBridge } from "@/lib/autolink";
 import { useI18n } from "@/lib/i18n";
 import { useThreadScopeQuery } from "@/lib/queries";
-import { rpcContract } from "@/lib/rpc-contract";
+import { rpcContract, STATE_CHANGED_CHANNEL } from "@/lib/rpc-contract";
 import { threadPickerBridge } from "@/lib/thread-picker-bridge";
 import type { ThreadIssueLink } from "@/lib/types";
 
@@ -41,6 +42,9 @@ export function YouTrackAppOverlay() {
     autolinkBridge.setPreviewFetcher((instanceId, issueId) =>
       rpc.call("issue_preview", { instanceId, issueId }),
     );
+    autolinkBridge.setIssuePrefetcher((instanceId, issueIds) => {
+      void rpc.call("issues_prefetch", { instanceId, issueIds }).catch(() => undefined);
+    });
     autolinkBridge.setExternalOpener((url) => navigate.openUrl(url));
     autolinkBridge.setFallbackNavigator((instanceId, issueId) =>
       navigate.toPluginPanel("youtrack", {
@@ -50,10 +54,21 @@ export function YouTrackAppOverlay() {
 
     return () => {
       autolinkBridge.setPreviewFetcher(null);
+      autolinkBridge.setIssuePrefetcher(null);
       autolinkBridge.setExternalOpener(null);
       autolinkBridge.setFallbackNavigator(null);
     };
   }, [rpc, navigate]);
+
+  useRealtime(STATE_CHANGED_CHANNEL, (payload) => {
+    const reason =
+      payload && typeof payload === "object" && "reason" in payload
+        ? (payload as { reason?: unknown }).reason
+        : null;
+    if (reason === "issue-summary-generated" || reason === "issue-cached") {
+      autolinkBridge.notifyPreviewInvalidated();
+    }
+  });
 
   useEffect(() => {
     if (!threadId) {

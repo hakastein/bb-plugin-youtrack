@@ -2,6 +2,7 @@ import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MIGRATIONS, YouTrackStore } from "../lib/store";
 import {
+  buildDescriptionExcerpt,
   IssueSummaryService,
   type SummaryRunner,
   type SummaryRunnerRequest,
@@ -294,7 +295,11 @@ describe("IssueSummaryService", () => {
       detail: shortDetail,
       updatedAt: shortDetail.updatedAt,
     });
-    expect(shortPreview).toEqual({ aiSummary: "Quick fix.", summaryEnabled: true });
+    expect(shortPreview).toEqual({
+      aiSummary: "Quick fix.",
+      summaryEnabled: true,
+      summaryPending: false,
+    });
     expect(runner.run).not.toHaveBeenCalled();
 
     // Long uncached issue triggers background generation.
@@ -304,7 +309,11 @@ describe("IssueSummaryService", () => {
       detail: longDetail,
       updatedAt: longDetail.updatedAt,
     });
-    expect(longPreview).toEqual({ aiSummary: null, summaryEnabled: true });
+    expect(longPreview).toEqual({
+      aiSummary: null,
+      summaryEnabled: true,
+      summaryPending: true,
+    });
 
     await vi.waitFor(() => expect(savedEvents).toHaveLength(1));
     expect(savedEvents[0]?.summary).toBe("Generated in background.");
@@ -318,5 +327,51 @@ describe("IssueSummaryService", () => {
     expect(enriched[0]?.aiSummary).toBe("Generated in background.");
     expect(enriched[1]?.aiSummary).toBeUndefined();
     expect(enriched[2]?.aiSummary).toBeUndefined();
+  });
+
+  it("strips markdown for description excerpts and caps concurrent background summary runs", async () => {
+    expect(
+      buildDescriptionExcerpt("Look at ![shot](/api/files/1) **OAuth** [docs](https://yt.example.com)   flow."),
+    ).toBe("Look at OAuth docs flow.");
+    expect(buildDescriptionExcerpt("   ")).toBeNull();
+
+    let active = 0;
+    let maxActive = 0;
+    const resolvers: Array<() => void> = [];
+    const runner: SummaryRunner = {
+      run: vi.fn(async () => {
+        active += 1;
+        maxActive = Math.max(maxActive, active);
+        await new Promise<void>((resolve) => resolvers.push(resolve));
+        active -= 1;
+        return "Summary text.";
+      }),
+    };
+
+    const service = new IssueSummaryService({
+      store,
+      runner,
+      fetchIssueDetail: vi.fn(async (_instanceId, issueId) => ({
+        detail: makeDetail({ id: issueId, description: "Long description text. ".repeat(60) }),
+        error: null,
+      })),
+    });
+    service.updateSettings({ enabled: true, providerId: "claude", model: "sonnet" });
+
+    service.triggerBackground("work", "DEV-401");
+    service.triggerBackground("work", "DEV-402");
+    service.triggerBackground("work", "DEV-403");
+    service.triggerBackground("work", "DEV-404");
+
+    await vi.waitFor(() => expect(resolvers).toHaveLength(2));
+    expect(maxActive).toBe(2);
+
+    while (resolvers.length > 0) {
+      resolvers.shift()!();
+      await new Promise((r) => setTimeout(r, 10));
+    }
+
+    await vi.waitFor(() => expect(runner.run).toHaveBeenCalledTimes(4));
+    expect(maxActive).toBe(2);
   });
 });

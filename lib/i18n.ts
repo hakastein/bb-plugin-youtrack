@@ -201,6 +201,7 @@ const EN_MESSAGES = {
   // Autolink tooltip
   "autolink.tooltipLoading": "Loading…",
   "autolink.tooltipHint": "Click to open · Cmd/Ctrl+Click for YouTrack",
+  "autolink.generatingSummary": "Generating summary…",
 } as const;
 
 export type MessageKey = keyof typeof EN_MESSAGES;
@@ -407,6 +408,7 @@ export const MESSAGES: Record<UiLocale, Record<MessageKey, string>> = {
     // Autolink tooltip
     "autolink.tooltipLoading": "Загрузка…",
     "autolink.tooltipHint": "Клик — открыть · Cmd/Ctrl+клик — YouTrack",
+    "autolink.generatingSummary": "Генерация резюме…",
   },
 };
 

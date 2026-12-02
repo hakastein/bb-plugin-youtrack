@@ -30,7 +30,9 @@ export const issuePreviewSchema = z.object({
   resolved: z.boolean().nullable(),
   url: z.string(),
   aiSummary: z.string().nullable().optional(),
+  descriptionExcerpt: z.string().nullable().optional(),
   summaryEnabled: z.boolean().optional(),
+  summaryPending: z.boolean().optional(),
 });
 export type IssuePreview = z.infer<typeof issuePreviewSchema>;
 
@@ -321,6 +323,18 @@ export const rpcContract = defineRpcContract({
       `issue:${instanceId}:${issueId}`,
       `summary:${instanceId}:${issueId}`,
     ],
+  },
+
+  issues_prefetch: {
+    input: z
+      .object({
+        instanceId: z.string().min(1),
+        issueIds: z.array(z.string().min(1)).max(25),
+      })
+      .strict(),
+    output: z.object({
+      queued: z.number().int().nonnegative(),
+    }),
   },
 });
 

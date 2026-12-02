@@ -30,6 +30,7 @@ export default definePluginApp((app) => {
         getLabels: () => ({
           loading: t("autolink.tooltipLoading"),
           hint: t("autolink.tooltipHint"),
+          generatingSummary: t("autolink.generatingSummary"),
         }),
       });
     },
