@@ -1,0 +1,238 @@
+// @vitest-environment jsdom
+import {
+  loadPluginApp,
+  mountPluginContentScripts,
+  renderSlot,
+} from "@get-bb/plugin-sdk/testing/app";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import {
+  AutolinkBridge,
+  buildIssueCodeRegex,
+  mountYouTrackAutolink,
+} from "../lib/autolink";
+
+describe("YouTrack DOM autolinkifier", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+    vi.useRealTimers();
+  });
+
+  it("matches only active project codes, skips code/links/inputs, handles clicks/hover, and cleans up completely", async () => {
+    const bridge = new AutolinkBridge();
+    const openedInPanel = vi.fn(() => true);
+    const openedExternal = vi.fn(() => true);
+    const fetchedPreview = vi.fn(async () => ({
+      found: true,
+      instanceId: "work",
+      instanceName: "Work",
+      issueId: "DEV-123",
+      summary: "Fix build",
+      state: "In Progress",
+      type: "Bug",
+      priority: "Normal",
+      assignee: "Alex",
+      resolved: false,
+      url: "https://yt.macrodigital.ru/issue/DEV-123",
+    }));
+
+    bridge.registerPanelOpener("thr_1", openedInPanel);
+    bridge.setExternalOpener(openedExternal);
+    bridge.setPreviewFetcher(fetchedPreview);
+    bridge.setActiveScope({
+      threadId: "thr_1",
+      instanceId: "work",
+      baseUrl: "https://yt.macrodigital.ru",
+      projectShortNames: ["DEV"],
+    });
+
+    const container = document.createElement("div");
+    container.innerHTML = `
+      <p id="msg">Fix DEV-123 with UTF-8 over HTTP-2 and ignore OPS-9.</p>
+      <code>DEV-123</code>
+      <pre>DEV-456</pre>
+      <a href="https://example.com">DEV-789</a>
+      <div contenteditable="true">DEV-999</div>
+    `;
+    document.body.appendChild(container);
+
+    const controller = new AbortController();
+    const dispose = mountYouTrackAutolink({
+      bridge,
+      root: container,
+      signal: controller.signal,
+    });
+
+    const links = container.querySelectorAll<HTMLElement>("[data-bb-youtrack-link]");
+    expect(links).toHaveLength(1);
+    expect(links[0]!.textContent).toBe("DEV-123");
+    expect(container.querySelector("code")?.querySelector("[data-bb-youtrack-link]")).toBeNull();
+    expect(container.querySelector("pre")?.querySelector("[data-bb-youtrack-link]")).toBeNull();
+    expect(container.querySelector("a")?.querySelector("[data-bb-youtrack-link]")).toBeNull();
+    expect(
+      container.querySelector("[contenteditable]")?.querySelector("[data-bb-youtrack-link]"),
+    ).toBeNull();
+
+    // Plain click -> opens in thread side panel
+    links[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    expect(openedInPanel).toHaveBeenCalledWith("work", "DEV-123");
+
+    // Ctrl+click -> opens external YouTrack URL
+    links[0]!.dispatchEvent(
+      new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }),
+    );
+    expect(openedExternal).toHaveBeenCalledWith("https://yt.macrodigital.ru/issue/DEV-123");
+
+    // Hover -> renders tooltip with preview data
+    vi.useFakeTimers();
+    links[0]!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    expect(document.querySelector("[data-bb-youtrack-tooltip]")).not.toBeNull();
+    await vi.advanceTimersByTimeAsync(150);
+    expect(fetchedPreview).toHaveBeenCalledWith("work", "DEV-123");
+    expect(document.querySelector("[data-bb-youtrack-tooltip]")?.textContent).toContain(
+      "DEV-123: Fix build",
+    );
+
+    // Switching to an unbound thread unwraps all spans
+    bridge.setActiveScope(null);
+    expect(container.querySelectorAll("[data-bb-youtrack-link]")).toHaveLength(0);
+    expect(container.querySelector("#msg")?.textContent).toBe(
+      "Fix DEV-123 with UTF-8 over HTTP-2 and ignore OPS-9.",
+    );
+
+    // Re-enable and then dispose: verifies complete teardown
+    bridge.setActiveScope({
+      threadId: "thr_1",
+      instanceId: "work",
+      baseUrl: "https://yt.macrodigital.ru",
+      projectShortNames: ["DEV"],
+    });
+    expect(container.querySelectorAll("[data-bb-youtrack-link]")).toHaveLength(1);
+
+    dispose();
+    expect(container.querySelectorAll("[data-bb-youtrack-link]")).toHaveLength(0);
+    expect(document.querySelector("[data-bb-youtrack-tooltip]")).toBeNull();
+  });
+
+  it("builds strict regex returning null for empty project code lists", () => {
+    expect(buildIssueCodeRegex([])).toBeNull();
+    const re = buildIssueCodeRegex(["DEV", "DEVOPS"]);
+    expect(re).not.toBeNull();
+    expect("DEVOPS-12 DEV-3 UTF-8 fooDEV-4".match(re!)).toEqual(["DEVOPS-12", "DEV-3"]);
+  });
+});
+
+describe("bb-plugin-youtrack frontend app registration", () => {
+  it("loads plugin app, mounts content script cleanly, and renders navPanel and directive", async () => {
+    const app = await loadPluginApp(() => import("../app"));
+    expect(app.navPanels.map((p) => p.id)).toEqual(["youtrack"]);
+    expect(app.navPanels[0]?.icon).toBe("youtrack/youtrack");
+    expect(app.settingsSections.map((s) => s.id)).toEqual(["youtrack-settings"]);
+    expect(app.contentScripts.map((c) => c.id)).toEqual(["youtrack-autolink"]);
+    expect(app.messageDirectives.map((d) => d.id)).toEqual(["youtrack"]);
+
+    const scripts = await mountPluginContentScripts(app, {
+      pluginId: "youtrack",
+      generation: 1,
+    });
+    await scripts.lifecycle.dispose();
+
+    const searchQueries: string[] = [];
+    const navSlot = renderSlot(
+      app.navPanels[0]!,
+      { subPath: "" },
+      {
+        rpc: {
+          state_get: () => ({
+            instances: [
+              {
+                id: "work",
+                name: "Work",
+                baseUrl: "https://yt.macrodigital.ru",
+                isDefault: true,
+                hasToken: true,
+                currentUserLogin: "hakastein",
+                currentUserName: "Hakastein",
+                lastCheckedAt: 1000,
+                lastError: null,
+                projects: [
+                  { id: "p1", shortName: "DEV", name: "Dev", archived: false },
+                ],
+              },
+            ],
+            projects: [],
+            mappings: [],
+            savedFilters: [
+              {
+                id: "flt_1",
+                name: "Мои баги",
+                query: "Assignee: me Type: Bug #Unresolved",
+                instanceId: "work",
+                createdAt: 1000,
+              },
+            ],
+          }),
+          issues_search: (input: unknown) => {
+            const { query } = input as { query: string };
+            searchQueries.push(query);
+            return {
+              issues: [
+                {
+                  instanceId: "work",
+                  instanceName: "Work",
+                  id: "DEV-123",
+                  summary: "Build YouTrack plugin",
+                  projectShortName: "DEV",
+                  state: "In Progress",
+                  type: "Feature",
+                  priority: "Normal",
+                  assignee: "Hakastein",
+                  resolved: false,
+                  updatedAt: 2000,
+                  createdAt: 1000,
+                  url: "https://yt.macrodigital.ru/issue/DEV-123",
+                },
+              ],
+              errors: [],
+            };
+          },
+        },
+      },
+    );
+
+    expect(await navSlot.findByText("DEV-123")).toBeTruthy();
+    expect(await navSlot.findByText("Build YouTrack plugin")).toBeTruthy();
+    expect(await navSlot.findByText("Мои баги")).toBeTruthy();
+    expect(searchQueries[0]).toBe("Assignee: me #Unresolved");
+    navSlot.lifecycle.unmount();
+
+    const directiveSlot = renderSlot(
+      app.messageDirectives[0]!,
+      {
+        attributes: { id: "DEV-123", instance: "work" },
+        source: '::youtrack{id="DEV-123" instance="work"}',
+        message: { id: "m1", threadId: "thr_1", turnId: null, projectId: null },
+        openWorkspaceFile: null,
+      },
+      {
+        rpc: {
+          issue_preview: () => ({
+            found: true,
+            instanceId: "work",
+            instanceName: "Work",
+            issueId: "DEV-123",
+            summary: "Build YouTrack plugin",
+            state: "In Progress",
+            type: "Feature",
+            priority: "Normal",
+            assignee: "Hakastein",
+            resolved: false,
+            url: "https://yt.macrodigital.ru/issue/DEV-123",
+          }),
+        },
+      },
+    );
+
+    expect(await directiveSlot.findByText("Build YouTrack plugin")).toBeTruthy();
+    directiveSlot.lifecycle.unmount();
+  });
+});
