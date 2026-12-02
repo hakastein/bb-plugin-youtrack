@@ -1,4 +1,5 @@
 // @vitest-environment jsdom
+import { fireEvent } from "@testing-library/react";
 import {
   loadPluginApp,
   mountPluginContentScripts,
@@ -10,10 +11,59 @@ import {
   buildIssueCodeRegex,
   mountYouTrackAutolink,
 } from "../lib/autolink";
+import { rpcContract, type PluginState } from "../lib/rpc-contract";
+
+if (typeof globalThis.ResizeObserver === "undefined") {
+  globalThis.ResizeObserver = class ResizeObserver {
+    observe() {}
+    unobserve() {}
+    disconnect() {}
+  };
+}
+
+function makePluginState(overrides?: Partial<PluginState>): PluginState {
+  return {
+    instances: [
+      {
+        id: "work",
+        name: "Work",
+        baseUrl: "https://youtrack.example.com",
+        isDefault: true,
+        hasToken: true,
+        currentUserLogin: "alice",
+        currentUserName: "Alice",
+        lastCheckedAt: 1000,
+        lastError: null,
+        projects: [{ id: "p1", shortName: "DEV", name: "Dev", archived: false }],
+      },
+    ],
+    projects: [],
+    mappings: [],
+    savedFilters: [
+      {
+        id: "flt_1",
+        name: "My bugs",
+        query: "Assignee: me Type: Bug #Unresolved",
+        instanceId: "work",
+        createdAt: 1000,
+      },
+    ],
+    summarySettings: {
+      enabled: true,
+      providerId: "codex",
+      model: "gpt-6.2-sol",
+      reasoningLevel: "low",
+      prompt: null,
+      defaultPrompt: "Default prompt",
+    },
+    ...overrides,
+  };
+}
 
 describe("YouTrack DOM autolinkifier", () => {
   afterEach(() => {
     document.body.innerHTML = "";
+    document.documentElement.lang = "";
     vi.useRealTimers();
   });
 
@@ -32,8 +82,8 @@ describe("YouTrack DOM autolinkifier", () => {
       priority: "Normal",
       assignee: "Alex",
       resolved: false,
-      url: "https://yt.macrodigital.ru/issue/DEV-123",
-      aiSummary: "Краткое саммари по сборке.",
+      url: "https://youtrack.example.com/issue/DEV-123",
+      aiSummary: "Short summary of the build issue.",
       summaryEnabled: true,
     }));
 
@@ -43,7 +93,7 @@ describe("YouTrack DOM autolinkifier", () => {
     bridge.setActiveScope({
       threadId: "thr_1",
       instanceId: "work",
-      baseUrl: "https://yt.macrodigital.ru",
+      baseUrl: "https://youtrack.example.com",
       projectShortNames: ["DEV"],
     });
 
@@ -82,7 +132,7 @@ describe("YouTrack DOM autolinkifier", () => {
     links[0]!.dispatchEvent(
       new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }),
     );
-    expect(openedExternal).toHaveBeenCalledWith("https://yt.macrodigital.ru/issue/DEV-123");
+    expect(openedExternal).toHaveBeenCalledWith("https://youtrack.example.com/issue/DEV-123");
 
     // Hover -> renders tooltip with preview data
     vi.useFakeTimers();
@@ -94,7 +144,7 @@ describe("YouTrack DOM autolinkifier", () => {
       "DEV-123: Fix build",
     );
     expect(document.querySelector("[data-bb-youtrack-tooltip]")?.textContent).toContain(
-      "Краткое саммари по сборке.",
+      "Short summary of the build issue.",
     );
 
     // Switching to an unbound thread unwraps all spans
@@ -108,7 +158,7 @@ describe("YouTrack DOM autolinkifier", () => {
     bridge.setActiveScope({
       threadId: "thr_1",
       instanceId: "work",
-      baseUrl: "https://yt.macrodigital.ru",
+      baseUrl: "https://youtrack.example.com",
       projectShortNames: ["DEV"],
     });
     expect(container.querySelectorAll("[data-bb-youtrack-link]")).toHaveLength(1);
@@ -123,7 +173,7 @@ describe("YouTrack DOM autolinkifier", () => {
     bridge.setActiveScope({
       threadId: "thr_1",
       instanceId: "work",
-      baseUrl: "https://yt.macrodigital.ru",
+      baseUrl: "https://youtrack.example.com",
       projectShortNames: ["DEV"],
     });
 
@@ -190,6 +240,11 @@ describe("YouTrack DOM autolinkifier", () => {
 });
 
 describe("bb-plugin-youtrack frontend app registration", () => {
+  afterEach(() => {
+    document.body.innerHTML = "";
+    document.documentElement.lang = "";
+  });
+
   it("loads plugin app, mounts content script cleanly, and renders navPanel and directive", async () => {
     const app = await loadPluginApp(() => import("../app"));
     expect(app.navPanels.map((p) => p.id)).toEqual(["youtrack"]);
@@ -209,44 +264,9 @@ describe("bb-plugin-youtrack frontend app registration", () => {
       app.navPanels[0]!,
       { subPath: "" },
       {
+        experimental_rpcContract: rpcContract,
         rpc: {
-          state_get: () => ({
-            instances: [
-              {
-                id: "work",
-                name: "Work",
-                baseUrl: "https://yt.macrodigital.ru",
-                isDefault: true,
-                hasToken: true,
-                currentUserLogin: "hakastein",
-                currentUserName: "Hakastein",
-                lastCheckedAt: 1000,
-                lastError: null,
-                projects: [
-                  { id: "p1", shortName: "DEV", name: "Dev", archived: false },
-                ],
-              },
-            ],
-            projects: [],
-            mappings: [],
-            savedFilters: [
-              {
-                id: "flt_1",
-                name: "Мои баги",
-                query: "Assignee: me Type: Bug #Unresolved",
-                instanceId: "work",
-                createdAt: 1000,
-              },
-            ],
-            summarySettings: {
-              enabled: true,
-              providerId: "codex",
-              model: "gpt-6.2-sol",
-              reasoningLevel: "low",
-              prompt: null,
-              defaultPrompt: "Default prompt",
-            },
-          }),
+          state_get: () => makePluginState(),
           issues_search: (input: unknown) => {
             const { query } = input as { query: string };
             searchQueries.push(query);
@@ -261,12 +281,12 @@ describe("bb-plugin-youtrack frontend app registration", () => {
                   state: "In Progress",
                   type: "Feature",
                   priority: "Normal",
-                  assignee: "Hakastein",
+                  assignee: "Alice",
                   resolved: false,
                   updatedAt: 2000,
                   createdAt: 1000,
-                  url: "https://yt.macrodigital.ru/issue/DEV-123",
-                  aiSummary: "Кэшированное саммари списка задач.",
+                  url: "https://youtrack.example.com/issue/DEV-123",
+                  aiSummary: "Cached summary in issue list.",
                 },
               ],
               errors: [],
@@ -278,8 +298,8 @@ describe("bb-plugin-youtrack frontend app registration", () => {
 
     expect(await navSlot.findByText("DEV-123")).toBeTruthy();
     expect(await navSlot.findByText("Build YouTrack plugin")).toBeTruthy();
-    expect(await navSlot.findByText("Кэшированное саммари списка задач.")).toBeTruthy();
-    expect(await navSlot.findByText("Мои баги")).toBeTruthy();
+    expect(await navSlot.findByText("Cached summary in issue list.")).toBeTruthy();
+    expect(await navSlot.findByText("My bugs")).toBeTruthy();
     expect(searchQueries[0]).toBe("Assignee: me #Unresolved");
     navSlot.lifecycle.unmount();
 
@@ -292,6 +312,7 @@ describe("bb-plugin-youtrack frontend app registration", () => {
         openWorkspaceFile: null,
       },
       {
+        experimental_rpcContract: rpcContract,
         rpc: {
           issue_preview: () => ({
             found: true,
@@ -302,10 +323,10 @@ describe("bb-plugin-youtrack frontend app registration", () => {
             state: "In Progress",
             type: "Feature",
             priority: "Normal",
-            assignee: "Hakastein",
+            assignee: "Alice",
             resolved: false,
-            url: "https://yt.macrodigital.ru/issue/DEV-123",
-            aiSummary: "Саммари в карточке директивы.",
+            url: "https://youtrack.example.com/issue/DEV-123",
+            aiSummary: "Summary inside directive card.",
             summaryEnabled: true,
           }),
         },
@@ -313,7 +334,122 @@ describe("bb-plugin-youtrack frontend app registration", () => {
     );
 
     expect(await directiveSlot.findByText("Build YouTrack plugin")).toBeTruthy();
-    expect(await directiveSlot.findByText("Саммари в карточке директивы.")).toBeTruthy();
+    expect(await directiveSlot.findByText("Summary inside directive card.")).toBeTruthy();
     directiveSlot.lifecycle.unmount();
+  });
+
+  it("does not re-run issues_search when state invalidation refreshes state_get with the same instances", async () => {
+    const app = await loadPluginApp(() => import("../app"));
+    let stateCalls = 0;
+    let searchCalls = 0;
+
+    const navSlot = renderSlot(
+      app.navPanels[0]!,
+      { subPath: "" },
+      {
+        experimental_rpcContract: rpcContract,
+        rpc: {
+          state_get: () => {
+            stateCalls += 1;
+            return makePluginState();
+          },
+          issues_search: () => {
+            searchCalls += 1;
+            return {
+              issues: [
+                {
+                  instanceId: "work",
+                  instanceName: "Work",
+                  id: "DEV-123",
+                  summary: "Build YouTrack plugin",
+                  projectShortName: "DEV",
+                  state: "In Progress",
+                  type: "Feature",
+                  priority: "Normal",
+                  assignee: "Alice",
+                  resolved: false,
+                  updatedAt: 2000,
+                  createdAt: 1000,
+                  url: "https://youtrack.example.com/issue/DEV-123",
+                },
+              ],
+              errors: [],
+            };
+          },
+        },
+      },
+    );
+
+    expect(await navSlot.findByText("DEV-123")).toBeTruthy();
+    expect(stateCalls).toBe(1);
+    expect(searchCalls).toBe(1);
+
+    await navSlot.behavior.experimental_invalidateRpc(["state"]);
+
+    expect(stateCalls).toBe(2);
+    expect(searchCalls).toBe(1);
+    navSlot.lifecycle.unmount();
+  });
+
+  it("preserves unsaved prompt and mapping drafts across state invalidations and localizes Russian UI", async () => {
+    document.documentElement.lang = "ru";
+    const app = await loadPluginApp(() => import("../app"));
+    let stateCalls = 0;
+
+    const settingsSlot = renderSlot(
+      app.settingsSections[0]!,
+      {},
+      {
+        experimental_rpcContract: rpcContract,
+        rpc: {
+          state_get: () => {
+            stateCalls += 1;
+            return makePluginState({
+              projects: [{ id: "proj_1", name: "Alpha", path: "/repo/alpha" }],
+              mappings: [],
+              summarySettings: {
+                enabled: false,
+                providerId: null,
+                model: null,
+                reasoningLevel: "low",
+                prompt: stateCalls === 1 ? "Initial prompt" : "Server updated prompt",
+                defaultPrompt: "Default prompt",
+              },
+            });
+          },
+        },
+      },
+    );
+
+    expect(await settingsSlot.findByText("Инстансы YouTrack (1)")).toBeTruthy();
+    expect(settingsSlot.getByText("Привязки проектов BB (1)")).toBeTruthy();
+    expect(settingsSlot.getByText("ИИ-резюме задач")).toBeTruthy();
+
+    const instanceSelect = settingsSlot.getByLabelText(
+      "Инстанс YouTrack для Alpha",
+    ) as HTMLSelectElement;
+    const codesInput = settingsSlot.getByLabelText(
+      "Коды проектов YouTrack для Alpha",
+    ) as HTMLInputElement;
+    const promptTextarea = settingsSlot.getByLabelText(
+      "Промпт для ИИ-резюме",
+    ) as HTMLTextAreaElement;
+
+    fireEvent.change(instanceSelect, { target: { value: "work" } });
+    fireEvent.change(codesInput, { target: { value: "DEV, OPS" } });
+    fireEvent.change(promptTextarea, { target: { value: "Unsaved local prompt" } });
+
+    expect(instanceSelect.value).toBe("work");
+    expect(codesInput.value).toBe("DEV, OPS");
+    expect(promptTextarea.value).toBe("Unsaved local prompt");
+
+    await settingsSlot.behavior.experimental_invalidateRpc(["state"]);
+
+    expect(stateCalls).toBe(2);
+    expect(instanceSelect.value).toBe("work");
+    expect(codesInput.value).toBe("DEV, OPS");
+    expect(promptTextarea.value).toBe("Unsaved local prompt");
+
+    settingsSlot.lifecycle.unmount();
   });
 });

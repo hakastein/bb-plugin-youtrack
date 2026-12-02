@@ -4,18 +4,15 @@ import {
   UrlLink,
   experimental_saveFile,
   useBbNavigate,
-  useRealtime,
   useRpc,
 } from "@get-bb/plugin-sdk/app";
+import { StartThreadDialog } from "@/components/start-thread-dialog";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
-import { StartThreadDialog } from "@/components/start-thread-dialog";
-import {
-  STATE_CHANGED_CHANNEL,
-  type IssueGetResult,
-  type IssueSummaryResult,
-  type rpcContract,
-} from "@/lib/rpc-contract";
+import { useI18n } from "@/lib/i18n";
+import { useIssueQuery } from "@/lib/queries";
+import { formatError } from "@/lib/resolver";
+import type { IssueGetResult, IssueSummaryResult, rpcContract } from "@/lib/rpc-contract";
 
 interface IssueDetailViewProps {
   instanceId: string;
@@ -43,40 +40,29 @@ export function IssueDetailView({
 }: IssueDetailViewProps) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
+  const { t } = useI18n();
 
-  const [data, setData] = useState<IssueGetResult | null>(null);
-  const [loading, setLoading] = useState(true);
+  const issueKey = `${instanceId}::${issueId}`;
+  const {
+    data: queryData,
+    error: queryError,
+    isLoading,
+  } = useIssueQuery(instanceId, issueId);
+
+  const [refreshed, setRefreshed] = useState<{
+    key: string;
+    data: IssueGetResult | null;
+    error: string | null;
+  } | null>(null);
   const [refreshing, setRefreshing] = useState(false);
-  const [error, setError] = useState<string | null>(null);
   const [startDialogOpen, setStartDialogOpen] = useState(false);
 
   const [summaryState, setSummaryState] = useState<IssueSummaryResult | null>(null);
   const [summaryLoading, setSummaryLoading] = useState(false);
 
-  const load = useCallback(
-    async (refresh = false) => {
-      if (refresh) {
-        setRefreshing(true);
-      } else {
-        setLoading(true);
-      }
-      try {
-        const result = await rpc.call("issue_get", {
-          instanceId,
-          issueId,
-          refresh,
-        });
-        setData(result);
-        setError(result.error);
-      } catch (cause) {
-        setError(cause instanceof Error ? cause.message : String(cause));
-      } finally {
-        setLoading(false);
-        setRefreshing(false);
-      }
-    },
-    [instanceId, issueId, rpc],
-  );
+  useEffect(() => {
+    setRefreshed(null);
+  }, [queryData, issueKey]);
 
   const loadSummary = useCallback(
     async (options?: { refresh?: boolean; generate?: boolean }) => {
@@ -104,7 +90,7 @@ export function IssueDetailView({
           generatedAt: prev?.generatedAt ?? null,
           providerId: prev?.providerId ?? null,
           model: prev?.model ?? null,
-          error: cause instanceof Error ? cause.message : String(cause),
+          error: formatError(cause),
         }));
         return null;
       } finally {
@@ -116,9 +102,26 @@ export function IssueDetailView({
     [instanceId, issueId, rpc],
   );
 
-  useEffect(() => {
-    void load(false);
-  }, [load]);
+  const handleRefresh = useCallback(async () => {
+    setRefreshing(true);
+    try {
+      const result = await rpc.call("issue_get", {
+        instanceId,
+        issueId,
+        refresh: true,
+      });
+      setRefreshed({ key: issueKey, data: result, error: result.error });
+      void loadSummary({ generate: false });
+    } catch (cause) {
+      setRefreshed((prev) => ({
+        key: issueKey,
+        data: prev?.key === issueKey ? prev.data : (queryData ?? null),
+        error: formatError(cause),
+      }));
+    } finally {
+      setRefreshing(false);
+    }
+  }, [instanceId, issueId, issueKey, loadSummary, queryData, rpc]);
 
   useEffect(() => {
     let cancelled = false;
@@ -134,15 +137,17 @@ export function IssueDetailView({
     };
   }, [loadSummary]);
 
-  useRealtime(STATE_CHANGED_CHANNEL, () => {
-    void load(false);
-    void loadSummary({ generate: false });
-  });
+  const activeRefreshed = refreshed?.key === issueKey ? refreshed : null;
+  const data = activeRefreshed?.data ?? queryData ?? null;
+  const error =
+    activeRefreshed?.error ??
+    data?.error ??
+    (queryError ? formatError(queryError) : null);
 
-  if (loading && !data) {
+  if (isLoading && !data) {
     return (
       <div className="p-4 text-xs text-muted-foreground">
-        Загрузка {issueId}…
+        {t("issue.loading", { id: issueId })}
       </div>
     );
   }
@@ -154,15 +159,22 @@ export function IssueDetailView({
         {onBack && (
           <Button type="button" variant="ghost" size="sm" onClick={onBack}>
             <Icon name="ArrowLeft" className="h-3.5 w-3.5" />
-            Назад
+            {t("common.back")}
           </Button>
         )}
         <div className="rounded-md border border-destructive/40 bg-destructive/10 p-3 text-xs text-destructive">
-          Не удалось загрузить задачу {issueId}
-          {error ? `: ${error}` : "."}
+          {error
+            ? t("issue.loadErrorReason", { id: issueId, error })
+            : t("issue.loadError", { id: issueId })}
         </div>
-        <Button type="button" variant="outline" size="sm" onClick={() => void load(true)}>
-          Повторить
+        <Button
+          type="button"
+          variant="outline"
+          size="sm"
+          disabled={refreshing}
+          onClick={() => void handleRefresh()}
+        >
+          {t("common.retry")}
         </Button>
       </div>
     );
@@ -175,7 +187,7 @@ export function IssueDetailView({
           {onBack && (
             <Button type="button" variant="ghost" size="sm" onClick={onBack}>
               <Icon name="ArrowLeft" className="h-3.5 w-3.5" />
-              К списку
+              {t("issue.backToList")}
             </Button>
           )}
           <span className="rounded bg-muted px-2 py-0.5 font-mono text-xs font-semibold">
@@ -191,7 +203,7 @@ export function IssueDetailView({
           )}
           {issue.resolved && (
             <span className="rounded-full border border-border px-2 py-0.5 text-[11px] text-muted-foreground">
-              Resolved
+              {t("issue.resolved")}
             </span>
           )}
         </div>
@@ -202,20 +214,15 @@ export function IssueDetailView({
             variant="ghost"
             size="sm"
             disabled={refreshing}
-            onClick={() => void load(true)}
-            title="Обновить из YouTrack"
+            onClick={() => void handleRefresh()}
+            title={t("issue.refreshTitle")}
           >
             <Icon name="RotateCcw" className="h-3.5 w-3.5" />
           </Button>
-          <Button
-            type="button"
-            variant="outline"
-            size="sm"
-            asChild
-          >
+          <Button type="button" variant="outline" size="sm" asChild>
             <UrlLink href={issue.url}>
               <Icon name="ExternalLink" className="h-3.5 w-3.5" />
-              Открыть в YouTrack
+              {t("issue.openInYouTrack")}
             </UrlLink>
           </Button>
           <Button
@@ -225,18 +232,24 @@ export function IssueDetailView({
             onClick={() => setStartDialogOpen(true)}
           >
             <Icon name="MessageSquarePlus" className="h-3.5 w-3.5" />
-            Начать тред
+            {t("issue.startThread")}
           </Button>
         </div>
       </div>
 
       {error && (
         <div className="rounded-md border border-border bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
-          Показана кэшированная версия ({error})
+          {t("issue.cachedNotice", { error })}
         </div>
       )}
 
-      <h1 className={compact ? "text-base font-semibold leading-snug" : "text-lg font-semibold leading-snug"}>
+      <h1
+        className={
+          compact
+            ? "text-base font-semibold leading-snug"
+            : "text-lg font-semibold leading-snug"
+        }
+      >
         {issue.summary}
       </h1>
 
@@ -245,10 +258,10 @@ export function IssueDetailView({
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
               <Icon name="AiContentGenerator01" className="h-3.5 w-3.5 text-primary" />
-              <span>Краткое саммари</span>
+              <span>{t("issue.summary.title")}</span>
               {summaryState?.stale && !summaryLoading && (
                 <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground">
-                  устарело
+                  {t("issue.summary.stale")}
                 </span>
               )}
             </div>
@@ -260,25 +273,26 @@ export function IssueDetailView({
                 disabled={summaryLoading}
                 onClick={() => void loadSummary({ refresh: true, generate: true })}
               >
-                <Icon name="RotateCcw" className={`h-3 w-3 ${summaryLoading ? "animate-spin" : ""}`} />
+                <Icon
+                  name="RotateCcw"
+                  className={`h-3 w-3 ${summaryLoading ? "animate-spin" : ""}`}
+                />
                 {summaryLoading
-                  ? "Генерация…"
+                  ? t("issue.summary.generating")
                   : summaryState.summary
-                    ? "Обновить"
-                    : "Сгенерировать"}
+                    ? t("issue.summary.refresh")
+                    : t("issue.summary.generate")}
               </Button>
             )}
           </div>
           {summaryState?.summary ? (
             <p className="text-xs leading-relaxed text-foreground/90">{summaryState.summary}</p>
           ) : summaryLoading ? (
-            <p className="text-xs text-muted-foreground">Генерируется краткое саммари…</p>
+            <p className="text-xs text-muted-foreground">{t("issue.summary.generatingBody")}</p>
           ) : summaryState?.error ? (
             <p className="text-xs text-destructive">{summaryState.error}</p>
           ) : (
-            <p className="text-xs text-muted-foreground">
-              Саммари ещё не сгенерировано. Нажмите «Сгенерировать».
-            </p>
+            <p className="text-xs text-muted-foreground">{t("issue.summary.empty")}</p>
           )}
           {summaryState?.summary && summaryState.error && (
             <p className="text-[11px] text-destructive">{summaryState.error}</p>
@@ -298,7 +312,9 @@ export function IssueDetailView({
             ))}
           {issue.reporter && (
             <div className="min-w-0">
-              <div className="truncate text-[11px] text-muted-foreground">Reporter</div>
+              <div className="truncate text-[11px] text-muted-foreground">
+                {t("issue.reporter")}
+              </div>
               <div className="truncate text-xs font-medium">{issue.reporter}</div>
             </div>
           )}
@@ -320,13 +336,13 @@ export function IssueDetailView({
 
       <section className="space-y-1.5">
         <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          Описание
+          {t("issue.description")}
         </h2>
         <div className="rounded-lg border border-border bg-card p-3 text-sm">
           {issue.renderedDescription.trim() ? (
             <Markdown content={issue.renderedDescription} />
           ) : (
-            <p className="text-xs text-muted-foreground">Описание отсутствует.</p>
+            <p className="text-xs text-muted-foreground">{t("issue.noDescription")}</p>
           )}
         </div>
       </section>
@@ -334,7 +350,7 @@ export function IssueDetailView({
       {issue.attachments.length > 0 && (
         <section className="space-y-1.5">
           <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Вложения ({issue.attachments.length})
+            {t("issue.attachments", { count: issue.attachments.length })}
           </h2>
           <div className="flex flex-wrap gap-2">
             {issue.attachments.map((att) => (
@@ -359,7 +375,7 @@ export function IssueDetailView({
       {issue.links.length > 0 && (
         <section className="space-y-1.5">
           <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Связи и подзадачи ({issue.links.length})
+            {t("issue.links", { count: issue.links.length })}
           </h2>
           <ul className="divide-y divide-border rounded-lg border border-border bg-card">
             {issue.links.map((link, idx) => (
@@ -387,7 +403,9 @@ export function IssueDetailView({
                       {link.issueId}
                     </UrlLink>
                   )}
-                  <span className={`truncate ${link.resolved ? "line-through text-muted-foreground" : ""}`}>
+                  <span
+                    className={`truncate ${link.resolved ? "line-through text-muted-foreground" : ""}`}
+                  >
                     {link.summary}
                   </span>
                 </div>
@@ -399,10 +417,10 @@ export function IssueDetailView({
 
       <section className="space-y-1.5">
         <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-          Связанные треды BB ({data?.linkedThreads.length ?? 0})
+          {t("issue.linkedThreads", { count: data?.linkedThreads.length ?? 0 })}
         </h2>
         {!data || data.linkedThreads.length === 0 ? (
-          <p className="text-xs text-muted-foreground">Связанных тредов пока нет.</p>
+          <p className="text-xs text-muted-foreground">{t("issue.linkedThreadsEmpty")}</p>
         ) : (
           <ul className="divide-y divide-border rounded-lg border border-border bg-card">
             {data.linkedThreads.map((thread) => (
@@ -415,7 +433,10 @@ export function IssueDetailView({
                   className="flex min-w-0 items-center gap-2 text-left hover:underline"
                   onClick={() => navigate.toThread(thread.threadId)}
                 >
-                  <Icon name="MessageSquare" className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+                  <Icon
+                    name="MessageSquare"
+                    className="h-3.5 w-3.5 shrink-0 text-muted-foreground"
+                  />
                   <span className="truncate font-medium">{thread.title}</span>
                 </button>
                 <span className="shrink-0 rounded bg-muted px-1.5 py-0.5 text-[10px] text-muted-foreground">
@@ -430,7 +451,7 @@ export function IssueDetailView({
       {issue.comments.length > 0 && (
         <section className="space-y-2">
           <h2 className="text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-            Комментарии ({issue.comments.length})
+            {t("issue.comments", { count: issue.comments.length })}
           </h2>
           <div className="space-y-2">
             {issue.comments.map((comment) => (

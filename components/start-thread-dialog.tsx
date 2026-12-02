@@ -12,6 +12,8 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
+import { useI18n } from "@/lib/i18n";
+import { formatError } from "@/lib/resolver";
 import type { rpcContract } from "@/lib/rpc-contract";
 import type { YouTrackIssueDetail } from "@/lib/types";
 
@@ -24,7 +26,7 @@ interface StartThreadDialogProps {
 
 function buildInitialPrompt(issue: YouTrackIssueDetail): string {
   const lines = [
-    `Задача YouTrack: ${issue.id} — ${issue.summary}`,
+    `YouTrack issue: ${issue.id} — ${issue.summary}`,
     `URL: ${issue.url}`,
   ];
   const meta = [
@@ -52,16 +54,14 @@ export function StartThreadDialog({
   const sdk = useSdk();
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
+  const { t } = useI18n();
 
   return (
     <Dialog open={open} onOpenChange={onOpenChange}>
       <DialogContent className="max-w-3xl">
         <DialogHeader>
-          <DialogTitle>Начать тред по {issue.id}</DialogTitle>
-          <DialogDescription>
-            Выберите BB-проект, провайдера/модель и окружение (worktree/checkout). Задача
-            автоматически привяжется к созданному треду.
-          </DialogDescription>
+          <DialogTitle>{t("startThread.title", { id: issue.id })}</DialogTitle>
+          <DialogDescription>{t("startThread.description")}</DialogDescription>
         </DialogHeader>
 
         <div className="min-h-[260px]">
@@ -85,9 +85,10 @@ export function StartThreadDialog({
                 });
               } catch (cause) {
                 toast.warning(
-                  `Тред создан, но привязка ${issue.id} не удалась: ${
-                    cause instanceof Error ? cause.message : String(cause)
-                  }`,
+                  t("startThread.linkFailed", {
+                    id: issue.id,
+                    error: formatError(cause),
+                  }),
                 );
               }
               onOpenChange(false);

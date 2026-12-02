@@ -1,5 +1,7 @@
 import type { IssuePreview } from "./rpc-contract";
 
+declare const __BB_PLUGIN_ID__: string | undefined;
+
 export interface ActiveAutolinkScope {
   threadId: string;
   instanceId: string;
@@ -7,11 +9,28 @@ export interface ActiveAutolinkScope {
   projectShortNames: readonly string[];
 }
 
+export interface AutolinkTooltipLabels {
+  loading: string;
+  hint: string;
+}
+
 type PanelOpener = (instanceId: string, issueId: string) => boolean;
 type PreviewFetcher = (instanceId: string, issueId: string) => Promise<IssuePreview>;
 type ExternalOpener = (url: string) => boolean;
 type FallbackNavigator = (instanceId: string, issueId: string) => void;
 type ScopeListener = (scope: ActiveAutolinkScope | null) => void;
+
+const HOVER_DELAY_MS = 120;
+const PREVIEW_CACHE_TTL_MS = 60_000;
+const PENDING_SUMMARY_CACHE_TTL_MS = 4_000;
+const TOOLTIP_MARGIN_PX = 8;
+const TOOLTIP_OFFSET_PX = 6;
+const TOOLTIP_MAX_WIDTH_PX = 360;
+
+const DEFAULT_TOOLTIP_LABELS: AutolinkTooltipLabels = {
+  loading: "Loading…",
+  hint: "Click to open · Cmd/Ctrl+Click for YouTrack",
+};
 
 const SKIP_SELECTOR = [
   "a",
@@ -43,15 +62,19 @@ const SKIP_SELECTOR = [
   "[data-bb-youtrack-ignore]",
 ].join(",");
 
+function resolveIconMaskUrl(): string {
+  const pluginId =
+    typeof __BB_PLUGIN_ID__ === "string" && __BB_PLUGIN_ID__.trim()
+      ? __BB_PLUGIN_ID__.trim()
+      : "youtrack";
+  return `url("/api/v1/plugins/${encodeURIComponent(pluginId)}/assets/icons/youtrack.svg")`;
+}
+
 export function escapeRegex(raw: string): string {
   return raw.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
-/**
- * Builds a strict RegExp matching ONLY real project shortNames of the active
- * YouTrack instance (e.g. `DEV-123`). Returns null when no project codes exist
- * so unrelated tokens like `UTF-8` or `HTTP-2` are never matched.
- */
+// Matches only active project prefixes (longest first) so tokens like UTF-8 are ignored.
 export function buildIssueCodeRegex(projectShortNames: readonly string[]): RegExp | null {
   const unique = Array.from(
     new Set(projectShortNames.map((s) => s.trim()).filter(Boolean)),
@@ -65,7 +88,6 @@ export class AutolinkBridge {
   private activeScope: ActiveAutolinkScope | null = null;
   private readonly scopeListeners = new Set<ScopeListener>();
   private readonly panelOpeners = new Map<string, PanelOpener>();
-  private readonly pickerOpeners = new Map<string, () => void>();
   private previewFetcher: PreviewFetcher | null = null;
   private externalOpener: ExternalOpener | null = null;
   private fallbackNavigator: FallbackNavigator | null = null;
@@ -104,22 +126,6 @@ export class AutolinkBridge {
         this.panelOpeners.delete(threadId);
       }
     };
-  }
-
-  registerPickerOpener(threadId: string, opener: () => void): () => void {
-    this.pickerOpeners.set(threadId, opener);
-    return () => {
-      if (this.pickerOpeners.get(threadId) === opener) {
-        this.pickerOpeners.delete(threadId);
-      }
-    };
-  }
-
-  openThreadPicker(threadId: string): boolean {
-    const opener = this.pickerOpeners.get(threadId);
-    if (!opener) return false;
-    opener();
-    return true;
   }
 
   setPreviewFetcher(fetcher: PreviewFetcher | null): void {
@@ -189,7 +195,8 @@ export function unwrapAutolinks(root: ParentNode): void {
   for (const span of spans) {
     const parent = span.parentNode;
     if (!parent) continue;
-    parent.replaceChild(document.createTextNode(span.textContent ?? ""), span);
+    const doc = span.ownerDocument ?? document;
+    parent.replaceChild(doc.createTextNode(span.textContent ?? ""), span);
     parents.add(parent);
   }
   for (const parent of parents) {
@@ -272,50 +279,42 @@ export function linkifySubtree(
   return linkedCount;
 }
 
-export interface MountAutolinkOptions {
-  bridge?: AutolinkBridge;
-  root?: HTMLElement;
-  signal: AbortSignal;
+interface TooltipController {
+  showFor(target: HTMLElement): void;
+  hideIfTarget(target: HTMLElement): void;
+  hide(): void;
+  dispose(): void;
 }
 
-/**
- * Mounts the DOM autolinkifier and hover tooltip. Guarantees complete cleanup
- * on dispose/abort (disconnects MutationObserver, removes tooltip and listeners,
- * and unwraps every created span back to plain text).
- */
-export function mountYouTrackAutolink(options: MountAutolinkOptions): () => void {
-  const bridge = options.bridge ?? autolinkBridge;
-  const root = options.root ?? document.body;
-  const doc = root.ownerDocument ?? document;
-  const { signal } = options;
-
-  root.style.setProperty(
-    "--bb-yt-icon-mask",
-    'url("/api/v1/plugins/youtrack/assets/icons/youtrack.svg")',
-  );
-
+function createTooltipController(
+  doc: Document,
+  bridge: AutolinkBridge,
+  getLabels: () => AutolinkTooltipLabels,
+): TooltipController {
   const previewCache = new Map<string, { preview: IssuePreview; expiresAt: number }>();
   let disposed = false;
-  let rafId: number | null = null;
   let hoverTimer: ReturnType<typeof setTimeout> | null = null;
   let tooltipEl: HTMLDivElement | null = null;
-  let activeHoverTarget: HTMLElement | null = null;
-  let lastScopeKey = "";
+  let activeTarget: HTMLElement | null = null;
 
-  function hideTooltip(): void {
+  function clearHoverTimer(): void {
     if (hoverTimer !== null) {
       clearTimeout(hoverTimer);
       hoverTimer = null;
     }
-    activeHoverTarget = null;
+  }
+
+  function hide(): void {
+    clearHoverTimer();
+    activeTarget = null;
     if (tooltipEl) {
       tooltipEl.remove();
       tooltipEl = null;
     }
   }
 
-  function renderTooltip(target: HTMLElement, preview: IssuePreview | null, issueId: string): void {
-    if (disposed || activeHoverTarget !== target || !target.isConnected) return;
+  function render(target: HTMLElement, preview: IssuePreview | null, issueId: string): void {
+    if (disposed || activeTarget !== target || !target.isConnected) return;
     if (!tooltipEl) {
       tooltipEl = doc.createElement("div");
       tooltipEl.className = "bb-yt-tooltip";
@@ -341,12 +340,12 @@ export function mountYouTrackAutolink(options: MountAutolinkOptions): () => void
     const metaLine = doc.createElement("div");
     metaLine.style.opacity = "0.8";
     metaLine.style.marginTop = "2px";
-    metaLine.textContent =
-      metaParts.length > 0
-        ? metaParts.join(" · ")
-        : preview === null
-          ? "Loading…"
-          : "Click to open in panel · Cmd/Ctrl+Click for YouTrack";
+    if (metaParts.length > 0) {
+      metaLine.textContent = metaParts.join(" · ");
+    } else {
+      const labels = getLabels();
+      metaLine.textContent = preview === null ? labels.loading : labels.hint;
+    }
     tooltipEl.appendChild(metaLine);
 
     if (preview?.aiSummary) {
@@ -357,11 +356,85 @@ export function mountYouTrackAutolink(options: MountAutolinkOptions): () => void
     }
 
     const rect = target.getBoundingClientRect();
-    const top = Math.max(8, rect.bottom + 6);
-    const left = Math.max(8, Math.min(rect.left, (window.innerWidth || 1024) - 360));
+    const viewportWidth = doc.defaultView?.innerWidth || 1024;
+    const top = Math.max(TOOLTIP_MARGIN_PX, rect.bottom + TOOLTIP_OFFSET_PX);
+    const left = Math.max(
+      TOOLTIP_MARGIN_PX,
+      Math.min(rect.left, viewportWidth - TOOLTIP_MAX_WIDTH_PX),
+    );
     tooltipEl.style.top = `${top}px`;
     tooltipEl.style.left = `${left}px`;
   }
+
+  function showFor(target: HTMLElement): void {
+    if (disposed || activeTarget === target) return;
+
+    const issueId = target.getAttribute("data-bb-youtrack-link");
+    const instanceId = target.getAttribute("data-bb-youtrack-instance");
+    if (!issueId || !instanceId) return;
+
+    activeTarget = target;
+    clearHoverTimer();
+
+    const cacheKey = `${instanceId}::${issueId}`;
+    const cached = previewCache.get(cacheKey);
+    if (cached && cached.expiresAt > Date.now()) {
+      render(target, cached.preview, issueId);
+      return;
+    }
+
+    render(target, cached?.preview ?? null, issueId);
+    hoverTimer = setTimeout(() => {
+      hoverTimer = null;
+      void bridge.fetchPreview(instanceId, issueId).then((preview) => {
+        if (!preview || disposed) return;
+        const ttlMs =
+          !preview.aiSummary && preview.summaryEnabled
+            ? PENDING_SUMMARY_CACHE_TTL_MS
+            : PREVIEW_CACHE_TTL_MS;
+        previewCache.set(cacheKey, { preview, expiresAt: Date.now() + ttlMs });
+        if (activeTarget === target) {
+          render(target, preview, issueId);
+        }
+      });
+    }, HOVER_DELAY_MS);
+  }
+
+  function hideIfTarget(target: HTMLElement): void {
+    if (target !== activeTarget) return;
+    hide();
+  }
+
+  function dispose(): void {
+    if (disposed) return;
+    disposed = true;
+    hide();
+    previewCache.clear();
+  }
+
+  return { showFor, hideIfTarget, hide, dispose };
+}
+
+export interface MountAutolinkOptions {
+  bridge?: AutolinkBridge;
+  root?: HTMLElement;
+  signal: AbortSignal;
+  getLabels?: () => AutolinkTooltipLabels;
+}
+
+export function mountYouTrackAutolink(options: MountAutolinkOptions): () => void {
+  const bridge = options.bridge ?? autolinkBridge;
+  const root = options.root ?? document.body;
+  const doc = root.ownerDocument ?? document;
+  const getLabels = options.getLabels ?? (() => DEFAULT_TOOLTIP_LABELS);
+  const { signal } = options;
+
+  root.style.setProperty("--bb-yt-icon-mask", resolveIconMaskUrl());
+
+  const tooltip = createTooltipController(doc, bridge, getLabels);
+  let disposed = false;
+  let rafId: number | null = null;
+  let lastScopeKey = "";
 
   function rescan(): void {
     if (disposed) return;
@@ -371,6 +444,7 @@ export function mountYouTrackAutolink(options: MountAutolinkOptions): () => void
       : "";
 
     if (nextKey !== lastScopeKey) {
+      tooltip.hide();
       unwrapAutolinks(root);
       lastScopeKey = nextKey;
     }
@@ -410,7 +484,7 @@ export function mountYouTrackAutolink(options: MountAutolinkOptions): () => void
     const url = target.getAttribute("data-bb-youtrack-url");
     if (!issueId || !instanceId) return;
 
-    hideTooltip();
+    tooltip.hide();
     if (openExternal && url) {
       bridge.openExternal(url);
       return;
@@ -446,39 +520,13 @@ export function mountYouTrackAutolink(options: MountAutolinkOptions): () => void
   const onPointerOver = (event: Event) => {
     const target = findLinkTarget(event.target);
     if (!target) return;
-    if (activeHoverTarget === target) return;
-
-    const issueId = target.getAttribute("data-bb-youtrack-link");
-    const instanceId = target.getAttribute("data-bb-youtrack-instance");
-    if (!issueId || !instanceId) return;
-
-    activeHoverTarget = target;
-    const cacheKey = `${instanceId}::${issueId}`;
-    const cached = previewCache.get(cacheKey);
-    if (cached && cached.expiresAt > Date.now()) {
-      renderTooltip(target, cached.preview, issueId);
-      return;
-    }
-
-    renderTooltip(target, cached?.preview ?? null, issueId);
-    if (hoverTimer !== null) clearTimeout(hoverTimer);
-    hoverTimer = setTimeout(() => {
-      hoverTimer = null;
-      void bridge.fetchPreview(instanceId, issueId).then((preview) => {
-        if (!preview || disposed) return;
-        const ttlMs = !preview.aiSummary && preview.summaryEnabled ? 4_000 : 60_000;
-        previewCache.set(cacheKey, { preview, expiresAt: Date.now() + ttlMs });
-        if (activeHoverTarget === target) {
-          renderTooltip(target, preview, issueId);
-        }
-      });
-    }, 120);
+    tooltip.showFor(target);
   };
 
   const onPointerOut = (event: Event) => {
     const target = findLinkTarget(event.target);
-    if (!target || target !== activeHoverTarget) return;
-    hideTooltip();
+    if (!target) return;
+    tooltip.hideIfTarget(target);
   };
 
   const observer = new MutationObserver(() => {
@@ -507,7 +555,7 @@ export function mountYouTrackAutolink(options: MountAutolinkOptions): () => void
       cancelAnimationFrame(rafId);
       rafId = null;
     }
-    hideTooltip();
+    tooltip.dispose();
     observer.disconnect();
     unsubscribeScope();
     root.removeEventListener("click", onClick);
@@ -519,7 +567,6 @@ export function mountYouTrackAutolink(options: MountAutolinkOptions): () => void
     root.removeEventListener("focusout", onPointerOut);
     root.style.removeProperty("--bb-yt-icon-mask");
     unwrapAutolinks(root);
-    previewCache.clear();
   };
 
   signal.addEventListener("abort", dispose, { once: true });

@@ -39,9 +39,9 @@ bb youtrack show <issue> [--instance <id>] [--refresh] [--json]
 
 ## Mentioning issues in assistant replies
 
-- When the current thread or BB project has YouTrack configured, write issue IDs as **plain text without backticks** — e.g. `MAN-793`, `DEV-123`. Do **not** wrap them in inline code (`` `MAN-793` `` is intentionally skipped as `<code>` by the autolinkifier). Plain text lets BB automatically turn the ID into an interactive link with a hover tooltip and one-click side-panel preview.
+- When the current thread or BB project has YouTrack configured, write issue IDs as **plain text without backticks** — e.g. `DEV-123`, `OPS-42`. Do **not** wrap them in inline code (`` `DEV-123` `` is intentionally skipped as `<code>` by the autolinkifier). Plain text lets BB automatically turn the ID into an interactive link with a hover tooltip and one-click side-panel preview.
 - To render a rich inline issue card on its own line, emit:
 
 ```md
-::youtrack{id="MAN-793"}
+::youtrack{id="DEV-123"}
 ```

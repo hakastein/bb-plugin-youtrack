@@ -304,6 +304,10 @@ export const rpcContract = defineRpcContract({
       })
       .strict(),
     output: issuePreviewSchema,
+    tags: ({ instanceId, issueId }) => [
+      `issue:${instanceId}:${issueId}`,
+      `summary:${instanceId}:${issueId}`,
+    ],
   },
 });
 

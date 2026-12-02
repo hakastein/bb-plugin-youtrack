@@ -27,7 +27,7 @@ describe("YouTrackStore", () => {
     const work = store.upsertInstance({
       id: "work",
       name: "Work YouTrack",
-      baseUrl: "https://yt.macrodigital.ru",
+      baseUrl: "https://youtrack.example.com",
       isDefault: false,
     });
     // First instance automatically becomes default
@@ -36,7 +36,7 @@ describe("YouTrackStore", () => {
     const personal = store.upsertInstance({
       id: "personal",
       name: "Personal YouTrack",
-      baseUrl: "https://yt.hakaste.in",
+      baseUrl: "https://personal.youtrack.example.com",
       isDefault: true,
     });
     expect(personal.isDefault).toBe(true);
@@ -58,7 +58,7 @@ describe("YouTrackStore", () => {
     store.upsertInstance({
       id: "work",
       name: "Work",
-      baseUrl: "https://yt.macrodigital.ru",
+      baseUrl: "https://youtrack.example.com",
       isDefault: true,
     });
 
@@ -116,7 +116,7 @@ describe("YouTrackStore", () => {
     store.upsertInstance({
       id: "work",
       name: "Work",
-      baseUrl: "https://yt.macrodigital.ru",
+      baseUrl: "https://youtrack.example.com",
       isDefault: true,
     });
     store.setProjectMapping("proj_1", "work", ["DEV"]);
@@ -135,7 +135,7 @@ describe("YouTrackStore", () => {
       resolved: false,
       updatedAt: 1000,
       createdAt: 1000,
-      url: "https://yt.macrodigital.ru/issue/DEV-1",
+      url: "https://youtrack.example.com/issue/DEV-1",
     });
 
     store.deleteInstance("work");
@@ -150,7 +150,7 @@ describe("YouTrackStore", () => {
     store.upsertInstance({
       id: "work",
       name: "Work",
-      baseUrl: "https://yt.macrodigital.ru",
+      baseUrl: "https://youtrack.example.com",
       isDefault: true,
     });
 
@@ -195,7 +195,7 @@ describe("YouTrackStore", () => {
     store.upsertInstance({
       id: "work",
       name: "Work",
-      baseUrl: "https://yt.macrodigital.ru",
+      baseUrl: "https://youtrack.example.com",
       isDefault: true,
     });
 
@@ -253,5 +253,100 @@ describe("YouTrackStore", () => {
 
     store.deleteInstance("work");
     expect(store.getIssueSummary("work", "DEV-42")).toBeNull();
+  });
+
+  it("loads instance views with grouped sorted projects in one batch", () => {
+    expect(store.listInstanceViews(() => true)).toEqual([]);
+
+    store.upsertInstance({
+      id: "work",
+      name: "Work",
+      baseUrl: "https://work.example.com",
+      isDefault: true,
+    });
+    store.upsertInstance({
+      id: "personal",
+      name: "Personal",
+      baseUrl: "https://personal.example.com",
+      isDefault: false,
+    });
+    store.upsertInstance({
+      id: "empty",
+      name: "Alpha Empty",
+      baseUrl: "https://empty.example.com",
+      isDefault: false,
+    });
+
+    store.replaceInstanceProjects("work", [
+      { id: "p3", shortName: "OLD", name: "Old", archived: true },
+      { id: "p2", shortName: "OPS", name: "Ops", archived: false },
+      { id: "p1", shortName: "dev", name: "Dev", archived: false },
+    ]);
+    store.replaceInstanceProjects("personal", [
+      { id: "p9", shortName: "HOME", name: "Home", archived: false },
+    ]);
+
+    const views = store.listInstanceViews((id) => id !== "empty");
+    expect(views.map((v) => v.id)).toEqual(["work", "empty", "personal"]);
+    expect(views[0]?.hasToken).toBe(true);
+    expect(views[0]?.projects.map((p) => p.shortName)).toEqual(["dev", "OPS", "OLD"]);
+    expect(views[1]?.hasToken).toBe(false);
+    expect(views[1]?.projects).toEqual([]);
+    expect(views[2]?.projects.map((p) => p.shortName)).toEqual(["HOME"]);
+  });
+
+  it("batches issue summary lookups across instances, duplicates, misses, and >400 chunks", () => {
+    expect(store.getIssueSummariesBatch([]).size).toBe(0);
+
+    store.upsertInstance({
+      id: "work",
+      name: "Work",
+      baseUrl: "https://work.example.com",
+      isDefault: true,
+    });
+    store.upsertInstance({
+      id: "personal",
+      name: "Personal",
+      baseUrl: "https://personal.example.com",
+      isDefault: false,
+    });
+
+    const saveSummary = (instanceId: string, issueId: string, summary: string) =>
+      store.upsertIssueSummaryCache({
+        instanceId,
+        issueId,
+        issueUpdatedAt: 1000,
+        providerId: "codex",
+        model: "gpt-test",
+        promptHash: "hash",
+        summary,
+        generatedAt: 2000,
+      });
+
+    saveSummary("work", "DEV-1", "Work DEV-1");
+    saveSummary("personal", "DEV-1", "Personal DEV-1");
+    saveSummary("work", "DEV-400", "Boundary DEV-400");
+    saveSummary("work", "DEV-450", "Second chunk DEV-450");
+
+    const smallBatch = store.getIssueSummariesBatch([
+      { instanceId: "work", issueId: "DEV-1" },
+      { instanceId: "work", issueId: "DEV-1" },
+      { instanceId: "personal", issueId: "DEV-1" },
+      { instanceId: "work", issueId: "DEV-MISSING" },
+    ]);
+    expect(smallBatch.size).toBe(2);
+    expect(smallBatch.get("work::DEV-1")?.summary).toBe("Work DEV-1");
+    expect(smallBatch.get("personal::DEV-1")?.summary).toBe("Personal DEV-1");
+    expect(smallBatch.has("work::DEV-MISSING")).toBe(false);
+
+    const largeItems = Array.from({ length: 451 }, (_, i) => ({
+      instanceId: "work",
+      issueId: `DEV-${i + 1}`,
+    }));
+    const largeBatch = store.getIssueSummariesBatch(largeItems);
+    expect(largeBatch.size).toBe(3);
+    expect(largeBatch.get("work::DEV-1")?.summary).toBe("Work DEV-1");
+    expect(largeBatch.get("work::DEV-400")?.summary).toBe("Boundary DEV-400");
+    expect(largeBatch.get("work::DEV-450")?.summary).toBe("Second chunk DEV-450");
   });
 });

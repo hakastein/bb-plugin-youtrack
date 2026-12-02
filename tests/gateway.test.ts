@@ -4,7 +4,7 @@ import { createTsYouTrackGateway, type YouTrackConnectionConfig } from "../lib/g
 const CONFIG: YouTrackConnectionConfig = {
   instanceId: "work",
   instanceName: "Work YouTrack",
-  baseUrl: "https://yt.macrodigital.ru",
+  baseUrl: "https://youtrack.example.com",
   token: "perm:test-token",
 };
 
@@ -24,8 +24,8 @@ describe("createTsYouTrackGateway (backed by ts-youtrack YouTrackClient)", () =>
         return new Response(
           JSON.stringify({
             id: "1-1",
-            login: "hakastein",
-            fullName: "Hakastein",
+            login: "alice",
+            fullName: "Alice",
             email: "h@example.com",
             banned: false,
           }),
@@ -74,7 +74,7 @@ describe("createTsYouTrackGateway (backed by ts-youtrack YouTrackClient)", () =>
               {
                 $type: "SingleUserIssueCustomField",
                 name: "Assignee",
-                value: { $type: "User", login: "hakastein", fullName: "Hakastein" },
+                value: { $type: "User", login: "alice", fullName: "Alice" },
                 projectCustomField: {
                   id: "cf-2",
                   ordinal: 1,
@@ -101,7 +101,7 @@ describe("createTsYouTrackGateway (backed by ts-youtrack YouTrackClient)", () =>
             comments: [
               {
                 id: "4-1",
-                author: { login: "hakastein" },
+                author: { login: "alice" },
                 created: 1700000050000,
                 text: "Wired ![shot](shot.png)",
                 deleted: false,
@@ -175,8 +175,8 @@ describe("createTsYouTrackGateway (backed by ts-youtrack YouTrackClient)", () =>
     const me = await gateway.me(CONFIG);
     expect(me).toEqual({
       id: "1-1",
-      login: "hakastein",
-      name: "Hakastein",
+      login: "alice",
+      name: "Alice",
       email: "h@example.com",
     });
 
@@ -198,7 +198,7 @@ describe("createTsYouTrackGateway (backed by ts-youtrack YouTrackClient)", () =>
     const detail = await gateway.getIssue(CONFIG, "DEV-123");
     expect(detail).not.toBeNull();
     expect(detail!.state).toBe("In Progress");
-    expect(detail!.assignee).toBe("hakastein");
+    expect(detail!.assignee).toBe("alice");
     expect(detail!.links).toMatchObject([
       { linkType: "subtask of", issueId: "DEV-100", summary: "Parent Epic" },
     ]);
@@ -215,12 +215,12 @@ describe("createTsYouTrackGateway (backed by ts-youtrack YouTrackClient)", () =>
 
     const att = await gateway.fetchAttachment(
       CONFIG,
-      "https://yt.macrodigital.ru/api/files/8-1?sign=abc",
+      "https://youtrack.example.com/api/files/8-1?sign=abc",
     );
     expect(att.contentType).toBe("image/png");
     expect(Array.from(att.body)).toEqual([137, 80, 78, 71]);
     expect(seenAuth.every((a) => a === "Bearer perm:test-token")).toBe(true);
-    expect(seenUrls.some((u) => u === "https://yt.macrodigital.ru/api/files/8-1?sign=abc")).toBe(
+    expect(seenUrls.some((u) => u === "https://youtrack.example.com/api/files/8-1?sign=abc")).toBe(
       true,
     );
   });

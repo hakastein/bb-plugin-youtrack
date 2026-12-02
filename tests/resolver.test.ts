@@ -1,12 +1,18 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import {
+  buildAttachmentProxyUrl,
+  buildIssueUrl,
   extractIssueIdFromBranch,
   extractIssueUrlsFromText,
+  formatError,
   formatMentionContext,
+  getEffectiveProjectCodes,
+  makeIssueKey,
   normalizeBaseUrl,
   normalizeIssueId,
   parseIssueUrl,
+  parseProjectShortNamesCsv,
   resolveBbProjectForIssue,
   resolveThreadScope,
   rewriteMarkdownAttachments,
@@ -29,7 +35,7 @@ describe("YouTrack resolver and parsers", () => {
     store.upsertInstance({
       id: "work",
       name: "Work",
-      baseUrl: "https://yt.macrodigital.ru",
+      baseUrl: "https://youtrack.example.com",
       isDefault: true,
     });
     store.replaceInstanceProjects("work", [
@@ -108,10 +114,10 @@ describe("YouTrack resolver and parsers", () => {
   it("parses and extracts issue URLs strictly for configured instances only", () => {
     const instances = store.listInstances();
 
-    expect(parseIssueUrl("https://yt.macrodigital.ru/issue/dev-123", instances)).toEqual({
+    expect(parseIssueUrl("https://youtrack.example.com/issue/dev-123", instances)).toEqual({
       instanceId: "work",
       issueId: "DEV-123",
-      url: "https://yt.macrodigital.ru/issue/DEV-123",
+      url: "https://youtrack.example.com/issue/DEV-123",
     });
 
     // Subpath base URL works too
@@ -127,7 +133,7 @@ describe("YouTrack resolver and parsers", () => {
     expect(parseIssueUrl("https://evil.example.com/issue/DEV-123", instances)).toBeNull();
 
     const extracted = extractIssueUrlsFromText(
-      "Look at https://yt.macrodigital.ru/issue/DEV-99, https://unknown.host/issue/ABC-1 and https://personal.example.com/youtrack/issue/HOME-5.",
+      "Look at https://youtrack.example.com/issue/DEV-99, https://unknown.host/issue/ABC-1 and https://personal.example.com/youtrack/issue/HOME-5.",
       instances,
     );
     expect(extracted.map((x) => `${x.instanceId}:${x.issueId}`)).toEqual([
@@ -166,7 +172,7 @@ describe("YouTrack resolver and parsers", () => {
       resolved: false,
       updatedAt: 1000,
       createdAt: 1000,
-      url: "https://yt.macrodigital.ru/issue/DEV-42",
+      url: "https://youtrack.example.com/issue/DEV-42",
       description: "A".repeat(6000),
       renderedDescription: "",
       reporter: "Bob",
@@ -179,7 +185,7 @@ describe("YouTrack resolver and parsers", () => {
           issueId: "DEV-10",
           summary: "Auth epic",
           resolved: false,
-          url: "https://yt.macrodigital.ru/issue/DEV-10",
+          url: "https://youtrack.example.com/issue/DEV-10",
         },
       ],
       comments: [],
@@ -188,7 +194,7 @@ describe("YouTrack resolver and parsers", () => {
 
     const ctx = formatMentionContext(detail);
     expect(ctx).toContain("YouTrack issue DEV-42: Fix OAuth redirect");
-    expect(ctx).toContain("URL: https://yt.macrodigital.ru/issue/DEV-42");
+    expect(ctx).toContain("URL: https://youtrack.example.com/issue/DEV-42");
     expect(ctx).toContain("State: In Progress | Type: Bug | Priority: Major | Assignee: Alex");
     expect(ctx).toContain("… [truncated]");
     expect(ctx).toContain("subtask of: DEV-10 Auth epic");
@@ -196,21 +202,21 @@ describe("YouTrack resolver and parsers", () => {
 
   it("validates attachment proxy targets against SSRF and rewrites markdown images", () => {
     expect(
-      validateAttachmentTarget("/api/files/12-34?sign=abc", "https://yt.macrodigital.ru").toString(),
-    ).toBe("https://yt.macrodigital.ru/api/files/12-34?sign=abc");
+      validateAttachmentTarget("/api/files/12-34?sign=abc", "https://youtrack.example.com").toString(),
+    ).toBe("https://youtrack.example.com/api/files/12-34?sign=abc");
 
     expect(() =>
-      validateAttachmentTarget("https://attacker.com/api/files/1", "https://yt.macrodigital.ru"),
+      validateAttachmentTarget("https://attacker.com/api/files/1", "https://youtrack.example.com"),
     ).toThrow(/origin does not match/i);
 
     expect(() =>
-      validateAttachmentTarget("//attacker.com/file.png", "https://yt.macrodigital.ru"),
+      validateAttachmentTarget("//attacker.com/file.png", "https://youtrack.example.com"),
     ).toThrow(/protocol-relative/i);
 
     const rewritten = rewriteMarkdownAttachments(
       "Screenshot: ![screen](shot.png) and ![raw](/api/files/99)",
       "work",
-      "https://yt.macrodigital.ru",
+      "https://youtrack.example.com",
       [{ name: "shot.png", url: "/api/files/12-34?sign=xyz" }],
     );
     expect(rewritten).toContain("/api/v1/plugins/youtrack/http/attachment?instanceId=work&path=%2Fapi%2Ffiles%2F12-34%3Fsign%3Dxyz");
@@ -218,9 +224,46 @@ describe("YouTrack resolver and parsers", () => {
   });
 
   it("normalizes base URLs and issue IDs", () => {
-    expect(normalizeBaseUrl("https://yt.macrodigital.ru///")).toBe("https://yt.macrodigital.ru");
+    expect(normalizeBaseUrl("https://youtrack.example.com///")).toBe("https://youtrack.example.com");
     expect(() => normalizeBaseUrl("ftp://yt.example.com")).toThrow();
     expect(normalizeIssueId("dev-77")).toBe("DEV-77");
     expect(normalizeIssueId("not-an-issue")).toBeNull();
+  });
+
+  it("exports shared URL, key, error, CSV, effective project code, and plugin-scoped proxy helpers", () => {
+    expect(buildIssueUrl("https://youtrack.example.com///", "DEV-42")).toBe(
+      "https://youtrack.example.com/issue/DEV-42",
+    );
+    expect(makeIssueKey("work", "DEV-42")).toBe("work::DEV-42");
+
+    expect(formatError(new Error("boom"))).toBe("boom");
+    expect(formatError("plain failure")).toBe("plain failure");
+    expect(formatError(404)).toBe("404");
+
+    expect(parseProjectShortNamesCsv(" DEV, OPS , , HOME,")).toEqual(["DEV", "OPS", "HOME"]);
+    expect(parseProjectShortNamesCsv("   ")).toEqual([]);
+
+    expect(getEffectiveProjectCodes(store, "work", ["CUSTOM"])).toEqual(["CUSTOM"]);
+    expect(getEffectiveProjectCodes(store, "work", [])).toEqual(["DEV", "OPS"]);
+
+    expect(buildAttachmentProxyUrl("work", "/api/files/1", "custom-yt")).toBe(
+      "/api/v1/plugins/custom-yt/http/attachment?instanceId=work&path=%2Fapi%2Ffiles%2F1",
+    );
+    const customRewritten = rewriteMarkdownAttachments(
+      "![shot](shot.png) ![raw](/api/files/9) ![abs](https://youtrack.example.com/api/files/10)",
+      "work",
+      "https://youtrack.example.com",
+      [{ name: "shot.png", url: "/api/files/8" }],
+      "custom-yt",
+    );
+    expect(customRewritten).toContain(
+      "/api/v1/plugins/custom-yt/http/attachment?instanceId=work&path=%2Fapi%2Ffiles%2F8",
+    );
+    expect(customRewritten).toContain(
+      "/api/v1/plugins/custom-yt/http/attachment?instanceId=work&path=%2Fapi%2Ffiles%2F9",
+    );
+    expect(customRewritten).toContain(
+      "/api/v1/plugins/custom-yt/http/attachment?instanceId=work&path=https%3A%2F%2Fyoutrack.example.com%2Fapi%2Ffiles%2F10",
+    );
   });
 });

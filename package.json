@@ -2,7 +2,7 @@
   "name": "bb-plugin-youtrack",
   "version": "0.1.0",
   "type": "module",
-  "description": "Multi-instance YouTrack integration for BB with issue linking, @-mentions, autolinkification, and read-only issue views.",
+  "description": "Multi-instance YouTrack integration for BB with thread links, @-mentions, issue autolinks, AI summaries, and a read-only issue browser.",
   "license": "MIT",
   "author": "hakastein",
   "repository": {
@@ -21,7 +21,7 @@
   },
   "bb": {
     "name": "YouTrack",
-    "description": "Connect multiple YouTrack instances in BB for @-mentions, DEV-123 autolinks, thread links, and a read-only issue browser.",
+    "description": "Link YouTrack issues to BB threads, browse multi-instance boards, autolink issue keys, and view issue details without leaving BB.",
     "branding": {
       "icon": "./assets/icon.svg",
       "logo": {

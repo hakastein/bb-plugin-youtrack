@@ -66,9 +66,28 @@ export function normalizeProjectShortNames(codes: readonly string[]): string[] {
   return result;
 }
 
+export function parseProjectShortNamesCsv(raw: string): string[] {
+  return raw
+    .split(",")
+    .map((part) => part.trim())
+    .filter(Boolean);
+}
+
 export function getIssueProjectPrefix(issueId: string): string {
   const dash = issueId.lastIndexOf("-");
   return dash > 0 ? issueId.slice(0, dash) : "";
+}
+
+export function buildIssueUrl(baseUrl: string, issueId: string): string {
+  return `${baseUrl.replace(/\/+$/, "")}/issue/${encodeURIComponent(issueId)}`;
+}
+
+export function makeIssueKey(instanceId: string, issueId: string): string {
+  return `${instanceId}::${issueId}`;
+}
+
+export function formatError(cause: unknown): string {
+  return cause instanceof Error ? cause.message : String(cause);
 }
 
 export interface ParsedIssueReference {
@@ -77,10 +96,7 @@ export interface ParsedIssueReference {
   url: string;
 }
 
-/**
- * Parses a YouTrack issue URL ONLY if its origin and optional base path match
- * one of the configured instances. Never guesses unknown hosts.
- */
+// Only matches URLs whose origin and base path belong to a configured instance.
 export function parseIssueUrl(
   rawUrl: string,
   instances: readonly Pick<StoredInstanceRow, "id" | "baseUrl">[],
@@ -113,17 +129,13 @@ export function parseIssueUrl(
     return {
       instanceId: instance.id,
       issueId,
-      url: `${instance.baseUrl.replace(/\/+$/, "")}/issue/${encodeURIComponent(issueId)}`,
+      url: buildIssueUrl(instance.baseUrl, issueId),
     };
   }
 
   return null;
 }
 
-/**
- * Extracts all YouTrack issue URLs from freeform text that strictly match
- * configured instances.
- */
 export function extractIssueUrlsFromText(
   text: string,
   instances: readonly Pick<StoredInstanceRow, "id" | "baseUrl">[],
@@ -138,7 +150,7 @@ export function extractIssueUrlsFromText(
     const cleaned = raw.replace(/[.,;:!?]+$/, "");
     const parsed = parseIssueUrl(cleaned, instances);
     if (!parsed) continue;
-    const key = `${parsed.instanceId}::${parsed.issueId}`;
+    const key = makeIssueKey(parsed.instanceId, parsed.issueId);
     if (!seen.has(key)) {
       seen.add(key);
       results.push(parsed);
@@ -147,11 +159,7 @@ export function extractIssueUrlsFromText(
   return results;
 }
 
-/**
- * Extracts an issue key from a git branch name (e.g. "feature/DEV-123-fix-bug")
- * ONLY when its project prefix belongs to `allowedShortNames`.
- * Returns null if `allowedShortNames` is empty (no guessing).
- */
+// Requires an explicit prefix allowlist so non-issue tokens like UTF-8 never match.
 export function extractIssueIdFromBranch(
   branchName: string | null | undefined,
   allowedShortNames: readonly string[],
@@ -179,7 +187,7 @@ export function extractIssueIdFromBranch(
   return null;
 }
 
-function getEffectiveProjectCodes(
+export function getEffectiveProjectCodes(
   store: YouTrackStore,
   instanceId: string,
   explicitShortNames: readonly string[],
@@ -191,13 +199,7 @@ function getEffectiveProjectCodes(
   return cached.filter((p) => !p.archived).map((p) => p.shortName);
 }
 
-/**
- * Strict, no-guessing scope resolver for a thread:
- * 1. Explicit thread binding (`thread_bindings`)
- * 2. Explicitly attached issue(s) on this thread (`thread_issues`, primary first)
- * 3. Explicit BB project mapping (`project_mappings`) when `projectId` is present
- * 4. Otherwise `null` — NEVER falls back to default instance or guesses.
- */
+// Resolution order: thread binding -> attached issue -> project mapping -> null (never defaults).
 export function resolveThreadScope(args: {
   threadId: string | null;
   projectId: string | null;
@@ -269,10 +271,7 @@ export function resolveThreadScope(args: {
   return null;
 }
 
-/**
- * Finds the best BB project mapped to a YouTrack issue's instance + project prefix.
- * Prefers an exact `projectShortNames` match over a wildcard instance mapping.
- */
+// Prefers an exact project-code mapping over an instance-wide wildcard mapping.
 export function resolveBbProjectForIssue(
   instanceId: string,
   issueId: string,
@@ -333,7 +332,7 @@ export function formatMentionContext(detail: YouTrackIssueDetail): string {
 }
 
 export function encodeMentionItemId(instanceId: string, issueId: string): string {
-  return `${instanceId}::${issueId}`;
+  return makeIssueKey(instanceId, issueId);
 }
 
 export function decodeMentionItemId(
@@ -347,25 +346,33 @@ export function decodeMentionItemId(
   return { instanceId, issueId };
 }
 
-export function buildAttachmentProxyUrl(instanceId: string, rawPathOrUrl: string): string {
+export function buildAttachmentProxyUrl(
+  instanceId: string,
+  rawPathOrUrl: string,
+  pluginId = "youtrack",
+): string {
   const params = new URLSearchParams({
     instanceId,
     path: rawPathOrUrl,
   });
-  return `/api/v1/plugins/youtrack/http/attachment?${params.toString()}`;
+  return `/api/v1/plugins/${encodeURIComponent(pluginId)}/http/attachment?${params.toString()}`;
 }
 
-/**
- * Validates that an attachment target strictly belongs to the configured
- * YouTrack instance (origin + base path) to prevent SSRF or token leakage.
- */
+export class AttachmentTargetError extends Error {
+  constructor(message: string) {
+    super(message);
+    this.name = "AttachmentTargetError";
+  }
+}
+
+// Confines attachment fetches to the configured instance origin and base path to block SSRF.
 export function validateAttachmentTarget(rawPathOrUrl: string, instanceBaseUrl: string): URL {
   const trimmed = rawPathOrUrl.trim();
   if (!trimmed) {
-    throw new Error("Attachment path is empty.");
+    throw new AttachmentTargetError("Attachment path is empty.");
   }
   if (trimmed.startsWith("//")) {
-    throw new Error("Protocol-relative attachment URLs are not allowed.");
+    throw new AttachmentTargetError("Protocol-relative attachment URLs are not allowed.");
   }
 
   const base = new URL(instanceBaseUrl);
@@ -377,35 +384,41 @@ export function validateAttachmentTarget(rawPathOrUrl: string, instanceBaseUrl: 
       basePath && !trimmed.startsWith(`${basePath}/`) ? `${basePath}${trimmed}` : trimmed;
     resolved = new URL(`${base.origin}${fullPath}`);
   } else if (/^https?:\/\//i.test(trimmed)) {
-    resolved = new URL(trimmed);
+    try {
+      resolved = new URL(trimmed);
+    } catch {
+      throw new AttachmentTargetError("Attachment URL is invalid.");
+    }
   } else {
-    throw new Error("Attachment path must be a relative path starting with / or an instance URL.");
+    throw new AttachmentTargetError(
+      "Attachment path must be a relative path starting with / or an instance URL.",
+    );
   }
 
   if (resolved.origin !== base.origin) {
-    throw new Error("Attachment URL origin does not match the configured YouTrack instance.");
+    throw new AttachmentTargetError(
+      "Attachment URL origin does not match the configured YouTrack instance.",
+    );
   }
   if (resolved.username || resolved.password) {
-    throw new Error("Attachment URL must not contain credentials.");
+    throw new AttachmentTargetError("Attachment URL must not contain credentials.");
   }
   if (basePath && !resolved.pathname.startsWith(`${basePath}/`)) {
-    throw new Error("Attachment URL escapes the configured YouTrack instance path.");
+    throw new AttachmentTargetError(
+      "Attachment URL escapes the configured YouTrack instance path.",
+    );
   }
 
   return resolved;
 }
 
-/**
- * Rewrites YouTrack attachment/image markdown links (`![alt](file.png)` or
- * `![alt](/api/files/...)` or `![alt](https://yt.../api/files/...)`) to go
- * through our authenticated server proxy route so Permanent Tokens never leave
- * the server.
- */
+// Rewrites YouTrack attachment links to the local proxy so tokens never reach the browser.
 export function rewriteMarkdownAttachments(
   markdown: string,
   instanceId: string,
   instanceBaseUrl: string,
   attachments: readonly Pick<YouTrackAttachment, "name" | "url">[],
+  pluginId = "youtrack",
 ): string {
   if (!markdown) return "";
   const attachmentByName = new Map<string, string>();
@@ -427,10 +440,10 @@ export function rewriteMarkdownAttachments(
     (full, prefix: string, rawTarget: string, suffix: string) => {
       const byName = attachmentByName.get(rawTarget);
       if (byName) {
-        return `${prefix}${buildAttachmentProxyUrl(instanceId, byName)}${suffix}`;
+        return `${prefix}${buildAttachmentProxyUrl(instanceId, byName, pluginId)}${suffix}`;
       }
       if (rawTarget.startsWith("/api/files/") || rawTarget.startsWith("/_persistent/")) {
-        return `${prefix}${buildAttachmentProxyUrl(instanceId, rawTarget)}${suffix}`;
+        return `${prefix}${buildAttachmentProxyUrl(instanceId, rawTarget, pluginId)}${suffix}`;
       }
       if (baseOrigin && rawTarget.startsWith(baseOrigin)) {
         try {
@@ -439,7 +452,7 @@ export function rewriteMarkdownAttachments(
             parsed.pathname.includes("/api/files/") ||
             parsed.pathname.includes("/_persistent/")
           ) {
-            return `${prefix}${buildAttachmentProxyUrl(instanceId, rawTarget)}${suffix}`;
+            return `${prefix}${buildAttachmentProxyUrl(instanceId, rawTarget, pluginId)}${suffix}`;
           }
         } catch {
           return full;

@@ -3,7 +3,8 @@ import {
   makeMessageDispatchHookContext,
   makeThreadResponse,
 } from "@get-bb/plugin-sdk/testing";
-import { describe, expect, it, vi } from "vitest";
+import { describe, expect, it } from "vitest";
+import { AttachmentTargetError } from "../lib/resolver";
 import type { YouTrackGateway } from "../lib/gateway";
 import type { YouTrackIssueDetail, YouTrackIssueSummary } from "../lib/types";
 import { createYouTrackPlugin } from "../server";
@@ -24,11 +25,11 @@ function makeMockGateway(): {
       state: "In Progress",
       type: "Feature",
       priority: "Normal",
-      assignee: "Hakastein",
+      assignee: "Alice",
       resolved: false,
       updatedAt: 2000,
       createdAt: 1000,
-      url: "https://yt.macrodigital.ru/issue/DEV-123",
+      url: "https://youtrack.example.com/issue/DEV-123",
       description: "See ![img](/api/files/1-2)",
       renderedDescription:
         "See ![img](/api/v1/plugins/youtrack/http/attachment?instanceId=work&path=%2Fapi%2Ffiles%2F1-2)",
@@ -36,7 +37,7 @@ function makeMockGateway(): {
       tags: ["bb"],
       customFields: [
         { name: "State", value: "In Progress", color: null },
-        { name: "Assignee", value: "Hakastein", color: null },
+        { name: "Assignee", value: "Alice", color: null },
       ],
       links: [],
       comments: [],
@@ -61,14 +62,14 @@ function makeMockGateway(): {
       state: "Open",
       type: "Task",
       priority: "Minor",
-      assignee: "Hakastein",
+      assignee: "Alice",
       resolved: false,
       updatedAt: 1500,
       createdAt: 1200,
-      url: "https://yt.hakaste.in/issue/HOME-7",
+      url: "https://personal.youtrack.example.com/issue/HOME-7",
       description: "Router firmware",
       renderedDescription: "Router firmware",
-      reporter: "Hakastein",
+      reporter: "Alice",
       tags: [],
       customFields: [],
       links: [],
@@ -82,9 +83,9 @@ function makeMockGateway(): {
       seenTokens.push(config.token);
       return {
         id: "u1",
-        login: "hakastein",
-        name: "Hakastein",
-        email: "h@example.com",
+        login: "alice",
+        name: "Alice",
+        email: "alice@example.com",
       };
     },
     async listProjects(config) {
@@ -135,7 +136,7 @@ function makeMockGateway(): {
     async fetchAttachment(config, rawPath) {
       seenTokens.push(config.token);
       if (rawPath.includes("evil.com")) {
-        throw new Error("Attachment URL origin does not match");
+        throw new AttachmentTargetError("Attachment URL origin does not match");
       }
       if (rawPath.includes("payload.html")) {
         return {
@@ -182,7 +183,7 @@ describe("bb-plugin-youtrack server", () => {
     const saved = (await harness.behavior.callRpc("instance_save", {
       name: "Work YouTrack",
       id: "work",
-      baseUrl: "https://yt.macrodigital.ru/",
+      baseUrl: "https://youtrack.example.com/",
       token: "perm:super-secret-token",
       isDefault: true,
       testConnection: true,
@@ -229,14 +230,14 @@ describe("bb-plugin-youtrack server", () => {
     await harness.behavior.callRpc("instance_save", {
       id: "work",
       name: "Work YouTrack",
-      baseUrl: "https://yt.macrodigital.ru",
+      baseUrl: "https://youtrack.example.com",
       token: "perm:work",
       testConnection: true,
     });
     await harness.behavior.callRpc("instance_save", {
       id: "personal",
       name: "Personal YouTrack",
-      baseUrl: "https://yt.hakaste.in",
+      baseUrl: "https://personal.youtrack.example.com",
       token: "perm:personal",
       testConnection: true,
     });
@@ -282,7 +283,7 @@ describe("bb-plugin-youtrack server", () => {
 
     const resolvedMention = await mentionProvider.resolve("work::DEV-123");
     expect(resolvedMention.context).toContain("YouTrack issue DEV-123: Integrate YouTrack into BB");
-    expect(resolvedMention.context).toContain("https://yt.macrodigital.ru/issue/DEV-123");
+    expect(resolvedMention.context).toContain("https://youtrack.example.com/issue/DEV-123");
 
     // message.dispatch hook auto-attaches full URL on a projectless thread
     const dispatchHook = harness.inspection.registrations.hooks["message.dispatch"];
@@ -290,8 +291,8 @@ describe("bb-plugin-youtrack server", () => {
     const urlCtx = makeMessageDispatchHookContext({
       thread: makeThreadResponse({ id: "thr_free", projectId: "proj_personal" }),
       input: {
-        blocks: [{ type: "text", text: "Check https://yt.hakaste.in/issue/HOME-7 please" } as never],
-        text: "Check https://yt.hakaste.in/issue/HOME-7 please",
+        blocks: [{ type: "text", text: "Check https://personal.youtrack.example.com/issue/HOME-7 please" } as never],
+        text: "Check https://personal.youtrack.example.com/issue/HOME-7 please",
       },
     });
     const decision = await dispatchHook!(urlCtx);
@@ -336,7 +337,7 @@ describe("bb-plugin-youtrack server", () => {
     await harness.behavior.callRpc("instance_save", {
       id: "work",
       name: "Work",
-      baseUrl: "https://yt.macrodigital.ru",
+      baseUrl: "https://youtrack.example.com",
       token: "perm:secret",
     });
 
@@ -392,7 +393,7 @@ describe("bb-plugin-youtrack server", () => {
     await harness.behavior.callRpc("instance_save", {
       id: "work",
       name: "Work YouTrack",
-      baseUrl: "https://yt.macrodigital.ru",
+      baseUrl: "https://youtrack.example.com",
       token: "perm:cli",
       testConnection: true,
     });
@@ -448,7 +449,6 @@ describe("bb-plugin-youtrack server", () => {
     expect(detachRes.exitCode).toBe(0);
     expect(JSON.parse(detachRes.stdout).removed).toBe(true);
 
-    vi.restoreAllMocks();
     await harness.lifecycle.dispose();
   });
 
@@ -472,13 +472,13 @@ describe("bb-plugin-youtrack server", () => {
     await harness.behavior.callRpc("instance_save", {
       id: "work",
       name: "Work",
-      baseUrl: "https://yt.macrodigital.ru",
+      baseUrl: "https://youtrack.example.com",
       token: "perm:work",
     });
     await harness.behavior.callRpc("instance_save", {
       id: "personal",
       name: "Personal",
-      baseUrl: "https://yt.hakaste.in",
+      baseUrl: "https://personal.youtrack.example.com",
       token: "perm:personal",
     });
 
@@ -502,7 +502,7 @@ describe("bb-plugin-youtrack server", () => {
     const savedWithBulk = (await harness.behavior.callRpc("instance_save", {
       id: "work",
       name: "Work",
-      baseUrl: "https://yt.macrodigital.ru",
+      baseUrl: "https://youtrack.example.com",
       mapUnmappedProjects: true,
     })) as { mappedProjectsCount: number };
     expect(savedWithBulk.mappedProjectsCount).toBe(1);
@@ -580,7 +580,8 @@ describe("bb-plugin-youtrack server", () => {
 
   it("generates AI summaries via hidden threads with deduplication, caching, invalidation, cleanup, and CLI config", async () => {
     let issueUpdatedAt = 2000;
-    const longDescription = "Подробное описание длинной задачи для проверки AI-саммари. ".repeat(20);
+    const longDescription =
+      "Detailed description of a long issue used to verify AI summary generation. ".repeat(20);
     const { gateway: baseGateway } = makeMockGateway();
     const gateway: YouTrackGateway = {
       ...baseGateway,
@@ -594,7 +595,7 @@ describe("bb-plugin-youtrack server", () => {
         return {
           ...detail,
           id: issueId,
-          description: "Короткий текст задачи.",
+          description: "Short issue text.",
           comments: [],
           updatedAt: issueUpdatedAt,
         };
@@ -610,7 +611,7 @@ describe("bb-plugin-youtrack server", () => {
     const stoppedIds: string[] = [];
     const deletedArgs: Array<{ threadId: string; childThreadsConfirmed: boolean }> = [];
     let releaseWait: (() => void) | null = null;
-    let nextOutput = "Краткое саммари задачи DEV-123 в два предложения.";
+    let nextOutput = "Short two-sentence summary for DEV-123.";
 
     const { bb, harness } = createFakePluginHost({
       pluginId: "youtrack",
@@ -656,7 +657,7 @@ describe("bb-plugin-youtrack server", () => {
     await harness.behavior.callRpc("instance_save", {
       id: "work",
       name: "Work",
-      baseUrl: "https://yt.macrodigital.ru",
+      baseUrl: "https://youtrack.example.com",
       token: "perm:secret",
     });
 
@@ -703,8 +704,8 @@ describe("bb-plugin-youtrack server", () => {
 
     releaseWait!();
     const [r1, r2] = await Promise.all([p1, p2]);
-    expect(r1.summary).toBe("Краткое саммари задачи DEV-123 в два предложения.");
-    expect(r2.summary).toBe("Краткое саммари задачи DEV-123 в два предложения.");
+    expect(r1.summary).toBe("Short two-sentence summary for DEV-123.");
+    expect(r2.summary).toBe("Short two-sentence summary for DEV-123.");
     expect(spawnCount).toBe(1);
     expect(stoppedIds).toEqual(["thr_hidden_1"]);
     expect(deletedArgs).toEqual([{ threadId: "thr_hidden_1", childThreadsConfirmed: true }]);
@@ -715,7 +716,7 @@ describe("bb-plugin-youtrack server", () => {
       issueId: "DEV-123",
     })) as { summary: string | null; cached: boolean };
     expect(r3.cached).toBe(true);
-    expect(r3.summary).toBe("Краткое саммари задачи DEV-123 в два предложения.");
+    expect(r3.summary).toBe("Short two-sentence summary for DEV-123.");
     expect(spawnCount).toBe(1);
 
     // issue_preview and issues_search return cached aiSummary
@@ -723,38 +724,38 @@ describe("bb-plugin-youtrack server", () => {
       instanceId: "work",
       issueId: "DEV-123",
     })) as { aiSummary?: string | null; summaryEnabled?: boolean };
-    expect(preview.aiSummary).toBe("Краткое саммари задачи DEV-123 в два предложения.");
+    expect(preview.aiSummary).toBe("Short two-sentence summary for DEV-123.");
     expect(preview.summaryEnabled).toBe(true);
 
     const search = (await harness.behavior.callRpc("issues_search", {
       instanceId: "work",
       query: "DEV-123",
     })) as { issues: Array<{ id: string; aiSummary?: string | null }> };
-    expect(search.issues[0]?.aiSummary).toBe("Краткое саммари задачи DEV-123 в два предложения.");
+    expect(search.issues[0]?.aiSummary).toBe("Short two-sentence summary for DEV-123.");
 
     // Changing custom prompt invalidates cache and regenerates
-    nextOutput = "Новое саммари по кастомному промпту.";
+    nextOutput = "New summary generated with custom prompt.";
     await harness.behavior.callRpc("summary_settings_set", {
-      prompt: "Отвечай в 1 предложении.",
+      prompt: "Reply in 1 sentence.",
     });
     const r4 = (await harness.behavior.callRpc("issue_summary_get", {
       instanceId: "work",
       issueId: "DEV-123",
     })) as { summary: string | null; cached: boolean };
     expect(r4.cached).toBe(false);
-    expect(r4.summary).toBe("Новое саммари по кастомному промпту.");
+    expect(r4.summary).toBe("New summary generated with custom prompt.");
     expect(spawnCount).toBe(2);
     expect(deletedArgs).toHaveLength(2);
 
     // Updating issue updatedAt + refresh regenerates again
     issueUpdatedAt = 9999;
-    nextOutput = "Обновлённое саммари после правки задачи.";
+    nextOutput = "Updated summary after issue edit.";
     const r5 = (await harness.behavior.callRpc("issue_summary_get", {
       instanceId: "work",
       issueId: "DEV-123",
       refresh: true,
     })) as { summary: string | null; cached: boolean };
-    expect(r5.summary).toBe("Обновлённое саммари после правки задачи.");
+    expect(r5.summary).toBe("Updated summary after issue edit.");
 
     // Short issue skips LLM thread spawn and returns its concise text directly
     const spawnsBeforeShort = spawnCount;
@@ -762,7 +763,7 @@ describe("bb-plugin-youtrack server", () => {
       instanceId: "work",
       issueId: "OPS-1",
     })) as { summary: string | null; cached: boolean; providerId: string | null };
-    expect(shortRes.summary).toBe("Короткий текст задачи.");
+    expect(shortRes.summary).toBe("Short issue text.");
     expect(shortRes.providerId).toBeNull();
     expect(spawnCount).toBe(spawnsBeforeShort);
     expect(spawnCount).toBe(3);

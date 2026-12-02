@@ -17,6 +17,7 @@ import type {
 } from "./types";
 import {
   buildAttachmentProxyUrl,
+  buildIssueUrl,
   rewriteMarkdownAttachments,
   validateAttachmentTarget,
 } from "./resolver";
@@ -26,6 +27,7 @@ export interface YouTrackConnectionConfig {
   instanceName: string;
   baseUrl: string;
   token: string;
+  pluginId?: string;
 }
 
 export interface SearchIssuesOptions {
@@ -158,10 +160,6 @@ function findField(
   return null;
 }
 
-function issueUrl(baseUrl: string, issueId: string): string {
-  return `${baseUrl.replace(/\/+$/, "")}/issue/${encodeURIComponent(issueId)}`;
-}
-
 function readPersonName(raw: unknown): string | null {
   const obj = asRecord(raw);
   if (!obj) return typeof raw === "string" && raw.trim() ? raw.trim() : null;
@@ -192,6 +190,7 @@ export function mapProjectedIssueSummary(
     id,
     summary: typeof doc.summary === "string" ? doc.summary : "",
     projectShortName,
+    // Include Russian default custom-field names for localized YouTrack servers.
     state: findField(fields, ["State", "Stage", "Status", "Состояние"]),
     type: findField(fields, ["Type", "Тип"]),
     priority: findField(fields, ["Priority", "Приоритет"]),
@@ -199,13 +198,13 @@ export function mapProjectedIssueSummary(
     resolved: isResolvedValue(doc.resolved),
     updatedAt: parseTimestampMs(doc.updated),
     createdAt: parseTimestampMs(doc.created),
-    url: issueUrl(config.baseUrl, id),
+    url: buildIssueUrl(config.baseUrl, id),
   };
 }
 
 export function mapProjectedIssueDetail(
   doc: Record<string, unknown>,
-  config: Pick<YouTrackConnectionConfig, "instanceId" | "instanceName" | "baseUrl">,
+  config: Pick<YouTrackConnectionConfig, "instanceId" | "instanceName" | "baseUrl" | "pluginId">,
 ): YouTrackIssueDetail {
   const summary = mapProjectedIssueSummary(doc, config);
   const customFields = extractCustomFields(doc.customFields);
@@ -225,7 +224,7 @@ export function mapProjectedIssueDetail(
       mimeType: typeof att.mimeType === "string" ? att.mimeType : null,
       size: typeof att.size === "number" ? att.size : null,
       url,
-      proxyUrl: buildAttachmentProxyUrl(config.instanceId, url),
+      proxyUrl: buildAttachmentProxyUrl(config.instanceId, url, config.pluginId),
     });
   }
 
@@ -244,7 +243,7 @@ export function mapProjectedIssueDetail(
           issueId: targetId,
           summary: typeof target?.summary === "string" ? target.summary : "",
           resolved: isResolvedValue(target?.resolved),
-          url: issueUrl(config.baseUrl, targetId),
+          url: buildIssueUrl(config.baseUrl, targetId),
         });
       }
     }
@@ -263,6 +262,7 @@ export function mapProjectedIssueDetail(
         config.instanceId,
         config.baseUrl,
         attachments,
+        config.pluginId,
       ),
       createdAt: parseTimestampMs(comment.created),
       updatedAt: parseTimestampMs(comment.updated),
@@ -284,6 +284,7 @@ export function mapProjectedIssueDetail(
     config.instanceId,
     config.baseUrl,
     attachments,
+    config.pluginId,
   );
 
   return {

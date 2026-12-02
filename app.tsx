@@ -16,14 +16,22 @@ import {
   YOUTRACK_ISSUE_TAB,
 } from "@/components/thread-surfaces";
 import { YouTrackNavPanel } from "@/components/youtrack-nav-panel";
-import { autolinkBridge, mountYouTrackAutolink } from "@/lib/autolink";
+import { mountYouTrackAutolink } from "@/lib/autolink";
+import { t } from "@/lib/i18n";
+import { threadPickerBridge } from "@/lib/thread-picker-bridge";
 import type { ThreadIssueLink } from "@/lib/types";
 
 export default definePluginApp((app) => {
   app.contentScripts.register({
     id: "youtrack-autolink",
     mount({ signal }) {
-      return mountYouTrackAutolink({ signal });
+      return mountYouTrackAutolink({
+        signal,
+        getLabels: () => ({
+          loading: t("autolink.tooltipLoading"),
+          hint: t("autolink.tooltipHint"),
+        }),
+      });
     },
   });
 
@@ -43,8 +51,7 @@ export default definePluginApp((app) => {
   app.slots.settingsSection({
     id: "youtrack-settings",
     title: "YouTrack",
-    description:
-      "Настройте инстансы YouTrack (рабочий, личный) и маппинг BB-проектов.",
+    description: t("app.settingsDescription"),
     component: YouTrackSettingsSection,
   });
 
@@ -88,15 +95,15 @@ export default definePluginApp((app) => {
 
   app.slots.experimental_threadAction({
     id: "youtrack-link",
-    title: "YouTrack: привязать задачу",
+    title: t("app.linkIssueAction"),
     icon: "youtrack/youtrack",
     group: experimental_THREAD_ACTION_GROUPS.organize,
     order: 50,
     item: ({ thread }) => ({
-      label: "YouTrack: привязать задачу",
+      label: t("app.linkIssueAction"),
       icon: "youtrack/youtrack",
       run: () => {
-        autolinkBridge.openThreadPicker(thread.id);
+        threadPickerBridge.open(thread.id);
       },
     }),
   });

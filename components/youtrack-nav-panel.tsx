@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useMemo, useState } from "react";
 import {
   useBbNavigate,
-  useRealtime,
   useRpc,
   type PluginNavPanelProps,
 } from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
+import { IssueDetailView } from "@/components/issue-detail-view";
 import { Button } from "@/components/ui/button";
 import {
   Dialog,
@@ -17,22 +17,19 @@ import {
 } from "@/components/ui/dialog";
 import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
-import { IssueDetailView } from "@/components/issue-detail-view";
-import {
-  STATE_CHANGED_CHANNEL,
-  type IssuesSearchResult,
-  type PluginState,
-  type rpcContract,
-} from "@/lib/rpc-contract";
+import { useI18n, type MessageKey } from "@/lib/i18n";
+import { usePluginStateQuery } from "@/lib/queries";
+import { formatError } from "@/lib/resolver";
+import type { IssuesSearchResult, rpcContract } from "@/lib/rpc-contract";
 import type { SavedFilter, YouTrackIssueSummary } from "@/lib/types";
 
 const DEFAULT_QUERY = "Assignee: me #Unresolved";
 
-const QUICK_PRESETS = [
-  { id: "mine", label: "На мне", query: DEFAULT_QUERY },
-  { id: "created", label: "Созданные мной", query: "by: me" },
-  { id: "open", label: "Открытые", query: "#Unresolved" },
-] as const;
+const QUICK_PRESETS: readonly { id: string; labelKey: MessageKey; query: string }[] = [
+  { id: "mine", labelKey: "nav.preset.assignedToMe", query: DEFAULT_QUERY },
+  { id: "created", labelKey: "nav.preset.reportedByMe", query: "by: me" },
+  { id: "open", labelKey: "nav.preset.unresolved", query: "#Unresolved" },
+];
 
 function parseIssueSubPath(
   subPath: string,
@@ -56,8 +53,14 @@ function parseIssueSubPath(
 export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
+  const { t } = useI18n();
+  const {
+    data: state,
+    error: stateError,
+    isLoading: stateLoading,
+    refetch: refetchState,
+  } = usePluginStateQuery();
 
-  const [state, setState] = useState<PluginState | null>(null);
   const [selectedInstance, setSelectedInstance] = useState<string>("all");
   const [viewMode, setViewMode] = useState<"list" | "board">("list");
   const [queryInput, setQueryInput] = useState<string>(DEFAULT_QUERY);
@@ -73,23 +76,7 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
   const [savingFilter, setSavingFilter] = useState(false);
 
   const selectedIssue = useMemo(() => parseIssueSubPath(subPath), [subPath]);
-
-  const loadState = useCallback(async () => {
-    try {
-      const next = await rpc.call("state_get", null);
-      setState(next);
-    } catch (cause) {
-      setError(cause instanceof Error ? cause.message : String(cause));
-    }
-  }, [rpc]);
-
-  useEffect(() => {
-    void loadState();
-  }, [loadState]);
-
-  useRealtime(STATE_CHANGED_CHANNEL, () => {
-    void loadState();
-  });
+  const hasInstances = (state?.instances.length ?? 0) > 0;
 
   const runSearch = useCallback(
     async (instanceFilter: string, query: string) => {
@@ -103,7 +90,7 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
         });
         setSearchResult(res);
       } catch (cause) {
-        setError(cause instanceof Error ? cause.message : String(cause));
+        setError(formatError(cause));
       } finally {
         setLoading(false);
       }
@@ -111,10 +98,11 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
     [rpc],
   );
 
+  // Depend on `hasInstances` instead of `state` so background state refreshes do not re-query YouTrack.
   useEffect(() => {
-    if (!state || state.instances.length === 0 || selectedIssue) return;
+    if (!hasInstances || selectedIssue) return;
     void runSearch(selectedInstance, activeQuery);
-  }, [state, selectedInstance, activeQuery, selectedIssue, runSearch]);
+  }, [hasInstances, selectedInstance, activeQuery, selectedIssue, runSearch]);
 
   const openIssue = useCallback(
     (instanceId: string, issueId: string) => {
@@ -136,7 +124,7 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
     event.preventDefault();
     const trimmedName = filterName.trim();
     if (!trimmedName) {
-      toast.error("Введите название фильтра.");
+      toast.error(t("nav.filter.missingNameToast"));
       return;
     }
     setSavingFilter(true);
@@ -146,11 +134,11 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
         query: filterQuery.trim(),
         instanceId: filterScope === "all" ? null : filterScope,
       });
-      toast.success(`Фильтр «${trimmedName}» сохранён`);
+      toast.success(t("nav.filter.savedToast", { name: trimmedName }));
       setSaveDialogOpen(false);
-      await loadState();
+      await refetchState();
     } catch (cause) {
-      toast.error(cause instanceof Error ? cause.message : String(cause));
+      toast.error(formatError(cause));
     } finally {
       setSavingFilter(false);
     }
@@ -159,10 +147,10 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
   async function handleDeleteFilter(filter: SavedFilter) {
     try {
       await rpc.call("filter_delete", { id: filter.id });
-      toast.success(`Фильтр «${filter.name}» удалён`);
-      await loadState();
+      toast.success(t("nav.filter.deletedToast", { name: filter.name }));
+      await refetchState();
     } catch (cause) {
-      toast.error(cause instanceof Error ? cause.message : String(cause));
+      toast.error(formatError(cause));
     }
   }
 
@@ -175,14 +163,15 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
 
   const groupedByState = useMemo(() => {
     const groups = new Map<string, YouTrackIssueSummary[]>();
+    const noStateLabel = t("nav.noState");
     for (const issue of searchResult?.issues ?? []) {
-      const key = issue.state || "Без статуса";
+      const key = issue.state || noStateLabel;
       const list = groups.get(key) ?? [];
       list.push(issue);
       groups.set(key, list);
     }
     return Array.from(groups.entries());
-  }, [searchResult]);
+  }, [searchResult, t]);
 
   if (selectedIssue) {
     return (
@@ -200,6 +189,7 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
   const instances = state?.instances ?? [];
   const savedFilters = state?.savedFilters ?? [];
   const instanceNameById = new Map(instances.map((inst) => [inst.id, inst.name]));
+  const visibleError = error ?? (stateError ? formatError(stateError) : null);
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
@@ -212,7 +202,7 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
               variant={selectedInstance === "all" ? "default" : "outline"}
               onClick={() => setSelectedInstance("all")}
             >
-              Все ({instances.length})
+              {t("nav.allCount", { count: instances.length })}
             </Button>
             {instances.map((inst) => (
               <Button
@@ -235,7 +225,7 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
               onClick={() => setViewMode("list")}
             >
               <Icon name="ListView" className="h-3.5 w-3.5" />
-              Список
+              {t("nav.list")}
             </Button>
             <Button
               type="button"
@@ -244,7 +234,7 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
               onClick={() => setViewMode("board")}
             >
               <Icon name="Columns2" className="h-3.5 w-3.5" />
-              По статусу
+              {t("nav.board")}
             </Button>
           </div>
         </div>
@@ -253,8 +243,11 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
           className="flex flex-wrap items-center gap-2"
           onSubmit={(event) => {
             event.preventDefault();
-            setActiveQuery(queryInput);
-            void runSearch(selectedInstance, queryInput);
+            if (queryInput === activeQuery) {
+              void runSearch(selectedInstance, queryInput);
+            } else {
+              setActiveQuery(queryInput);
+            }
           }}
         >
           <div className="relative flex-1 min-w-[200px]">
@@ -266,22 +259,22 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
               type="search"
               value={queryInput}
               onChange={(event) => setQueryInput(event.target.value)}
-              placeholder="YouTrack-запрос, например: project: DEV Assignee: me #Unresolved"
+              placeholder={t("nav.queryPlaceholder")}
               className="pl-8 text-xs font-mono"
             />
           </div>
-          <Button type="submit" size="sm" disabled={loading || instances.length === 0}>
-            Найти
+          <Button type="submit" size="sm" disabled={loading || !hasInstances}>
+            {t("common.search")}
           </Button>
           <Button
             type="button"
             size="sm"
             variant="outline"
-            disabled={instances.length === 0}
+            disabled={!hasInstances}
             onClick={openSaveFilterDialog}
           >
             <Icon name="Star" className="h-3.5 w-3.5" />
-            Сохранить фильтр
+            {t("nav.saveFilter")}
           </Button>
         </form>
 
@@ -300,7 +293,7 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
                   : "border-border bg-transparent text-muted-foreground hover:bg-accent hover:text-foreground"
               }`}
             >
-              {preset.label}
+              {t(preset.labelKey)}
             </button>
           ))}
 
@@ -323,7 +316,7 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
                 <button
                   type="button"
                   onClick={() => applySavedFilter(filter)}
-                  title={`${filter.query || "(пустой запрос)"}${scopeLabel ? ` · ${scopeLabel}` : " · Все инстансы"}`}
+                  title={`${filter.query || t("nav.filter.emptyQuery")} · ${scopeLabel ?? t("nav.filter.allInstances")}`}
                   className="inline-flex items-center gap-1"
                 >
                   <span>{filter.name}</span>
@@ -333,7 +326,7 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
                 </button>
                 <button
                   type="button"
-                  aria-label={`Удалить фильтр ${filter.name}`}
+                  aria-label={t("nav.filter.deleteAriaLabel", { name: filter.name })}
                   onClick={() => void handleDeleteFilter(filter)}
                   className="rounded-full p-0.5 opacity-70 hover:opacity-100"
                 >
@@ -346,20 +339,21 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
       </div>
 
       <div className="flex-1 overflow-y-auto p-4">
-        {instances.length === 0 ? (
+        {stateLoading && !state ? (
+          <p className="text-xs text-muted-foreground">{t("nav.loadingIssues")}</p>
+        ) : !hasInstances ? (
           <div className="mx-auto max-w-md rounded-lg border border-border bg-card p-6 text-center space-y-2">
             <Icon name="youtrack/youtrack" className="mx-auto h-6 w-6 text-muted-foreground" />
-            <h2 className="text-sm font-semibold">Нет подключённых инстансов YouTrack</h2>
+            <h2 className="text-sm font-semibold">{t("nav.emptyInstancesTitle")}</h2>
             <p className="text-xs text-muted-foreground">
-              Добавьте рабочий или личный YouTrack в <strong>Settings → YouTrack</strong> и
-              укажите Permanent Token.
+              {t("nav.emptyInstancesDescription")}
             </p>
           </div>
         ) : (
           <div className="space-y-3">
-            {error && (
+            {visibleError && (
               <div className="rounded-md border border-destructive/40 bg-destructive/10 px-3 py-2 text-xs text-destructive">
-                {error}
+                {visibleError}
               </div>
             )}
 
@@ -373,10 +367,10 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
             ))}
 
             {loading && !searchResult ? (
-              <p className="text-xs text-muted-foreground">Загрузка задач…</p>
+              <p className="text-xs text-muted-foreground">{t("nav.loadingIssues")}</p>
             ) : (searchResult?.issues.length ?? 0) === 0 ? (
               <p className="py-6 text-center text-xs text-muted-foreground">
-                По запросу <code>{activeQuery || "(пустой)"}</code> задач не найдено.
+                {t("nav.noMatches", { query: activeQuery || t("nav.emptyQueryShort") })}
               </p>
             ) : viewMode === "list" ? (
               <ul className="divide-y divide-border rounded-lg border border-border bg-card">
@@ -476,42 +470,46 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
       <Dialog open={saveDialogOpen} onOpenChange={setSaveDialogOpen}>
         <DialogContent className="max-w-md">
           <DialogHeader>
-            <DialogTitle>Сохранить фильтр</DialogTitle>
-            <DialogDescription>
-              Сохранённый фильтр появится рядом со встроенными пресетами в панели YouTrack.
-            </DialogDescription>
+            <DialogTitle>{t("nav.filter.dialogTitle")}</DialogTitle>
+            <DialogDescription>{t("nav.filter.dialogDescription")}</DialogDescription>
           </DialogHeader>
 
           <form onSubmit={(event) => void handleSaveFilter(event)} className="space-y-3">
             <div className="space-y-1">
-              <label className="text-xs text-muted-foreground">Название</label>
+              <label className="text-xs text-muted-foreground">
+                {t("nav.filter.nameLabel")}
+              </label>
               <Input
                 value={filterName}
                 onChange={(event) => setFilterName(event.target.value)}
-                placeholder="Например: Баги в работе"
+                placeholder={t("nav.filter.namePlaceholder")}
                 required
               />
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs text-muted-foreground">Запрос YouTrack</label>
+              <label className="text-xs text-muted-foreground">
+                {t("nav.filter.queryLabel")}
+              </label>
               <Input
                 value={filterQuery}
                 onChange={(event) => setFilterQuery(event.target.value)}
-                placeholder="project: DEV Type: Bug #Unresolved"
+                placeholder={t("nav.filter.queryPlaceholder")}
                 className="font-mono text-xs"
               />
             </div>
 
             <div className="space-y-1">
-              <label className="text-xs text-muted-foreground">Область</label>
+              <label className="text-xs text-muted-foreground">
+                {t("nav.filter.scopeLabel")}
+              </label>
               <select
-                aria-label="Область фильтра"
+                aria-label={t("nav.filter.scopeAriaLabel")}
                 value={filterScope}
                 onChange={(event) => setFilterScope(event.target.value)}
                 className="h-8 w-full rounded-md border border-input bg-background px-2 text-xs"
               >
-                <option value="all">Все инстансы</option>
+                <option value="all">{t("nav.filter.allInstances")}</option>
                 {instances.map((inst) => (
                   <option key={inst.id} value={inst.id}>
                     {inst.name}
@@ -527,10 +525,10 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
                 size="sm"
                 onClick={() => setSaveDialogOpen(false)}
               >
-                Отмена
+                {t("common.cancel")}
               </Button>
               <Button type="submit" size="sm" disabled={savingFilter}>
-                Сохранить
+                {t("common.save")}
               </Button>
             </DialogFooter>
           </form>

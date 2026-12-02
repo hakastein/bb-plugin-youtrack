@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
+import { buildIssueUrl, getIssueProjectPrefix, makeIssueKey } from "./resolver";
 import { DEFAULT_SUMMARY_PROMPT, DEFAULT_SUMMARY_REASONING_LEVEL } from "./summary";
 import type {
   IssueAiSummary,
@@ -140,6 +141,128 @@ export interface CachedIssueRow {
   fetchedAt: number;
 }
 
+// Chunked to 400 pairs (800 bind params) to stay below SQLite's bind parameter limit.
+const ISSUE_SUMMARY_BATCH_CHUNK_SIZE = 400;
+
+const INSTANCE_COLUMNS =
+  "id, name, base_url, is_default, current_user_login, current_user_name, last_checked_at, last_error, created_at, updated_at";
+const PROJECT_MAPPING_COLUMNS = "bb_project_id, instance_id, project_short_names_json, updated_at";
+const THREAD_BINDING_COLUMNS = "thread_id, instance_id, project_short_names_json, updated_at";
+const THREAD_ISSUE_SELECT = `SELECT ti.thread_id, ti.instance_id, ti.issue_id, ti.is_primary, ti.source, ti.created_at,
+        i.name AS instance_name, i.base_url,
+        c.summary, c.state, c.assignee, c.resolved, c.url
+ FROM thread_issues ti
+ JOIN instances i ON i.id = ti.instance_id
+ LEFT JOIN issue_cache c ON c.instance_id = ti.instance_id AND c.issue_id = ti.issue_id`;
+const SAVED_FILTER_COLUMNS = "id, name, query, instance_id, created_at";
+const ISSUE_SUMMARY_COLUMNS =
+  "instance_id, issue_id, issue_updated_at, provider_id, model, prompt_hash, summary, generated_at";
+
+interface RawInstanceRow {
+  id: string;
+  name: string;
+  base_url: string;
+  is_default: number;
+  current_user_login: string | null;
+  current_user_name: string | null;
+  last_checked_at: number | null;
+  last_error: string | null;
+  created_at: number;
+  updated_at: number;
+}
+
+interface RawInstanceProjectRow {
+  project_id: string;
+  short_name: string;
+  name: string;
+  archived: number;
+}
+
+interface RawProjectMappingRow {
+  bb_project_id: string;
+  instance_id: string;
+  project_short_names_json: string;
+  updated_at: number;
+}
+
+interface RawThreadBindingRow {
+  thread_id: string;
+  instance_id: string;
+  project_short_names_json: string;
+  updated_at: number;
+}
+
+interface RawThreadIssueRow {
+  thread_id: string;
+  instance_id: string;
+  issue_id: string;
+  is_primary: number;
+  source: string;
+  created_at: number;
+  instance_name: string;
+  base_url: string;
+  summary: string | null;
+  state: string | null;
+  assignee: string | null;
+  resolved: number | null;
+  url: string | null;
+}
+
+interface RawCachedIssueRow {
+  instance_id: string;
+  issue_id: string;
+  summary: string;
+  state: string | null;
+  type: string | null;
+  priority: string | null;
+  assignee: string | null;
+  resolved: number;
+  url: string;
+  detail_json: string | null;
+  fetched_at: number;
+}
+
+interface RawCachedSearchRow {
+  instance_id: string;
+  instance_name: string;
+  issue_id: string;
+  summary: string;
+  state: string | null;
+  type: string | null;
+  priority: string | null;
+  assignee: string | null;
+  resolved: number;
+  url: string;
+  fetched_at: number;
+}
+
+interface RawSavedFilterRow {
+  id: string;
+  name: string;
+  query: string;
+  instance_id: string | null;
+  created_at: number;
+}
+
+interface RawSummarySettingsRow {
+  enabled: number;
+  provider_id: string | null;
+  model: string | null;
+  reasoning_level: string;
+  prompt: string | null;
+}
+
+interface RawIssueSummaryRow {
+  instance_id: string;
+  issue_id: string;
+  issue_updated_at: number | null;
+  provider_id: string;
+  model: string;
+  prompt_hash: string;
+  summary: string;
+  generated_at: number;
+}
+
 function parseStringArray(raw: string | null | undefined): string[] {
   if (!raw) return [];
   try {
@@ -151,8 +274,133 @@ function parseStringArray(raw: string | null | undefined): string[] {
   }
 }
 
-function makeIssueUrl(baseUrl: string, issueId: string): string {
-  return `${baseUrl.replace(/\/+$/, "")}/issue/${encodeURIComponent(issueId)}`;
+function dedupeTrimmed(values: readonly string[]): string[] {
+  return Array.from(new Set(values.map((code) => code.trim()).filter(Boolean)));
+}
+
+function mapInstanceRow(row: RawInstanceRow): StoredInstanceRow {
+  return {
+    id: row.id,
+    name: row.name,
+    baseUrl: row.base_url,
+    isDefault: row.is_default === 1,
+    currentUserLogin: row.current_user_login,
+    currentUserName: row.current_user_name,
+    lastCheckedAt: row.last_checked_at,
+    lastError: row.last_error,
+    createdAt: row.created_at,
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapInstanceProjectRow(row: RawInstanceProjectRow): YouTrackProject {
+  return {
+    id: row.project_id,
+    shortName: row.short_name,
+    name: row.name,
+    archived: row.archived === 1,
+  };
+}
+
+function mapProjectMappingRow(row: RawProjectMappingRow): ProjectMapping {
+  return {
+    bbProjectId: row.bb_project_id,
+    instanceId: row.instance_id,
+    projectShortNames: parseStringArray(row.project_short_names_json),
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapThreadBindingRow(row: RawThreadBindingRow): ThreadBinding {
+  return {
+    threadId: row.thread_id,
+    instanceId: row.instance_id,
+    projectShortNames: parseStringArray(row.project_short_names_json),
+    updatedAt: row.updated_at,
+  };
+}
+
+function mapThreadIssueRow(row: RawThreadIssueRow): ThreadIssueLink {
+  return {
+    threadId: row.thread_id,
+    instanceId: row.instance_id,
+    instanceName: row.instance_name,
+    baseUrl: row.base_url,
+    issueId: row.issue_id,
+    isPrimary: row.is_primary === 1,
+    source: row.source,
+    createdAt: row.created_at,
+    summary: row.summary,
+    state: row.state,
+    assignee: row.assignee,
+    resolved: row.resolved === null ? null : row.resolved === 1,
+    url: row.url ?? buildIssueUrl(row.base_url, row.issue_id),
+  };
+}
+
+function mapCachedIssueRow(row: RawCachedIssueRow): CachedIssueRow {
+  let detail: YouTrackIssueDetail | null = null;
+  if (row.detail_json) {
+    try {
+      detail = JSON.parse(row.detail_json) as YouTrackIssueDetail;
+    } catch {
+      detail = null;
+    }
+  }
+  return {
+    instanceId: row.instance_id,
+    issueId: row.issue_id,
+    summary: row.summary,
+    state: row.state,
+    type: row.type,
+    priority: row.priority,
+    assignee: row.assignee,
+    resolved: row.resolved === 1,
+    url: row.url,
+    detail,
+    fetchedAt: row.fetched_at,
+  };
+}
+
+function mapCachedSearchRow(row: RawCachedSearchRow): YouTrackIssueSummary {
+  return {
+    instanceId: row.instance_id,
+    instanceName: row.instance_name,
+    id: row.issue_id,
+    summary: row.summary,
+    projectShortName: getIssueProjectPrefix(row.issue_id),
+    state: row.state,
+    type: row.type,
+    priority: row.priority,
+    assignee: row.assignee,
+    resolved: row.resolved === 1,
+    updatedAt: row.fetched_at,
+    createdAt: null,
+    url: row.url,
+  };
+}
+
+function mapSavedFilterRow(row: RawSavedFilterRow): SavedFilter {
+  return {
+    id: row.id,
+    name: row.name,
+    query: row.query,
+    instanceId: row.instance_id,
+    createdAt: row.created_at,
+  };
+}
+
+function mapIssueSummaryRow(row: RawIssueSummaryRow): IssueAiSummary {
+  return {
+    instanceId: row.instance_id,
+    issueId: row.issue_id,
+    issueUpdatedAt: row.issue_updated_at,
+    providerId: row.provider_id,
+    model: row.model,
+    promptHash: row.prompt_hash,
+    summary: row.summary,
+    generatedAt: row.generated_at,
+  };
 }
 
 export class YouTrackStore {
@@ -166,74 +414,19 @@ export class YouTrackStore {
   listInstances(): StoredInstanceRow[] {
     const rows = this.db
       .prepare(
-        `SELECT id, name, base_url, is_default, current_user_login, current_user_name,
-                last_checked_at, last_error, created_at, updated_at
+        `SELECT ${INSTANCE_COLUMNS}
          FROM instances
          ORDER BY is_default DESC, name COLLATE NOCASE ASC`,
       )
-      .all() as Array<{
-      id: string;
-      name: string;
-      base_url: string;
-      is_default: number;
-      current_user_login: string | null;
-      current_user_name: string | null;
-      last_checked_at: number | null;
-      last_error: string | null;
-      created_at: number;
-      updated_at: number;
-    }>;
-
-    return rows.map((row) => ({
-      id: row.id,
-      name: row.name,
-      baseUrl: row.base_url,
-      isDefault: row.is_default === 1,
-      currentUserLogin: row.current_user_login,
-      currentUserName: row.current_user_name,
-      lastCheckedAt: row.last_checked_at,
-      lastError: row.last_error,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    }));
+      .all() as RawInstanceRow[];
+    return rows.map(mapInstanceRow);
   }
 
   getInstance(id: string): StoredInstanceRow | null {
     const row = this.db
-      .prepare(
-        `SELECT id, name, base_url, is_default, current_user_login, current_user_name,
-                last_checked_at, last_error, created_at, updated_at
-         FROM instances
-         WHERE id = ?`,
-      )
-      .get(id) as
-      | {
-          id: string;
-          name: string;
-          base_url: string;
-          is_default: number;
-          current_user_login: string | null;
-          current_user_name: string | null;
-          last_checked_at: number | null;
-          last_error: string | null;
-          created_at: number;
-          updated_at: number;
-        }
-      | undefined;
-
-    if (!row) return null;
-    return {
-      id: row.id,
-      name: row.name,
-      baseUrl: row.base_url,
-      isDefault: row.is_default === 1,
-      currentUserLogin: row.current_user_login,
-      currentUserName: row.current_user_name,
-      lastCheckedAt: row.last_checked_at,
-      lastError: row.last_error,
-      createdAt: row.created_at,
-      updatedAt: row.updated_at,
-    };
+      .prepare(`SELECT ${INSTANCE_COLUMNS} FROM instances WHERE id = ?`)
+      .get(id) as RawInstanceRow | undefined;
+    return row ? mapInstanceRow(row) : null;
   }
 
   upsertInstance(input: {
@@ -351,22 +544,33 @@ export class YouTrackStore {
          WHERE instance_id = ?
          ORDER BY archived ASC, short_name COLLATE NOCASE ASC`,
       )
-      .all(instanceId) as Array<{
-      project_id: string;
-      short_name: string;
-      name: string;
-      archived: number;
-    }>;
-    return rows.map((row) => ({
-      id: row.project_id,
-      shortName: row.short_name,
-      name: row.name,
-      archived: row.archived === 1,
-    }));
+      .all(instanceId) as RawInstanceProjectRow[];
+    return rows.map(mapInstanceProjectRow);
   }
 
   listInstanceViews(hasTokenFn: (instanceId: string) => boolean): YouTrackInstanceView[] {
-    return this.listInstances().map((inst) => ({
+    const instances = this.listInstances();
+    if (instances.length === 0) return [];
+
+    const projectRows = this.db
+      .prepare(
+        `SELECT instance_id, project_id, short_name, name, archived
+         FROM instance_projects
+         ORDER BY archived ASC, short_name COLLATE NOCASE ASC`,
+      )
+      .all() as Array<RawInstanceProjectRow & { instance_id: string }>;
+
+    const projectsByInstance = new Map<string, YouTrackProject[]>();
+    for (const row of projectRows) {
+      let list = projectsByInstance.get(row.instance_id);
+      if (!list) {
+        list = [];
+        projectsByInstance.set(row.instance_id, list);
+      }
+      list.push(mapInstanceProjectRow(row));
+    }
+
+    return instances.map((inst) => ({
       id: inst.id,
       name: inst.name,
       baseUrl: inst.baseUrl,
@@ -376,55 +580,30 @@ export class YouTrackStore {
       currentUserName: inst.currentUserName,
       lastCheckedAt: inst.lastCheckedAt,
       lastError: inst.lastError,
-      projects: this.listInstanceProjects(inst.id),
+      projects: projectsByInstance.get(inst.id) ?? [],
     }));
   }
-
-  // --- Project mappings ---
 
   listProjectMappings(): ProjectMapping[] {
     const rows = this.db
       .prepare(
-        `SELECT bb_project_id, instance_id, project_short_names_json, updated_at
+        `SELECT ${PROJECT_MAPPING_COLUMNS}
          FROM project_mappings
          ORDER BY bb_project_id ASC`,
       )
-      .all() as Array<{
-      bb_project_id: string;
-      instance_id: string;
-      project_short_names_json: string;
-      updated_at: number;
-    }>;
-    return rows.map((row) => ({
-      bbProjectId: row.bb_project_id,
-      instanceId: row.instance_id,
-      projectShortNames: parseStringArray(row.project_short_names_json),
-      updatedAt: row.updated_at,
-    }));
+      .all() as RawProjectMappingRow[];
+    return rows.map(mapProjectMappingRow);
   }
 
   getProjectMapping(bbProjectId: string): ProjectMapping | null {
     const row = this.db
       .prepare(
-        `SELECT bb_project_id, instance_id, project_short_names_json, updated_at
+        `SELECT ${PROJECT_MAPPING_COLUMNS}
          FROM project_mappings
          WHERE bb_project_id = ?`,
       )
-      .get(bbProjectId) as
-      | {
-          bb_project_id: string;
-          instance_id: string;
-          project_short_names_json: string;
-          updated_at: number;
-        }
-      | undefined;
-    if (!row) return null;
-    return {
-      bbProjectId: row.bb_project_id,
-      instanceId: row.instance_id,
-      projectShortNames: parseStringArray(row.project_short_names_json),
-      updatedAt: row.updated_at,
-    };
+      .get(bbProjectId) as RawProjectMappingRow | undefined;
+    return row ? mapProjectMappingRow(row) : null;
   }
 
   setProjectMapping(
@@ -437,9 +616,7 @@ export class YouTrackStore {
       this.db.prepare("DELETE FROM project_mappings WHERE bb_project_id = ?").run(bbProjectId);
       return null;
     }
-    const deduped = Array.from(
-      new Set(projectShortNames.map((code) => code.trim()).filter(Boolean)),
-    );
+    const deduped = dedupeTrimmed(projectShortNames);
     this.db
       .prepare(
         `INSERT INTO project_mappings (bb_project_id, instance_id, project_short_names_json, updated_at)
@@ -453,30 +630,15 @@ export class YouTrackStore {
     return this.getProjectMapping(bbProjectId);
   }
 
-  // --- Thread bindings ---
-
   getThreadBinding(threadId: string): ThreadBinding | null {
     const row = this.db
       .prepare(
-        `SELECT thread_id, instance_id, project_short_names_json, updated_at
+        `SELECT ${THREAD_BINDING_COLUMNS}
          FROM thread_bindings
          WHERE thread_id = ?`,
       )
-      .get(threadId) as
-      | {
-          thread_id: string;
-          instance_id: string;
-          project_short_names_json: string;
-          updated_at: number;
-        }
-      | undefined;
-    if (!row) return null;
-    return {
-      threadId: row.thread_id,
-      instanceId: row.instance_id,
-      projectShortNames: parseStringArray(row.project_short_names_json),
-      updatedAt: row.updated_at,
-    };
+      .get(threadId) as RawThreadBindingRow | undefined;
+    return row ? mapThreadBindingRow(row) : null;
   }
 
   setThreadBinding(
@@ -489,9 +651,7 @@ export class YouTrackStore {
       this.db.prepare("DELETE FROM thread_bindings WHERE thread_id = ?").run(threadId);
       return null;
     }
-    const deduped = Array.from(
-      new Set(projectShortNames.map((code) => code.trim()).filter(Boolean)),
-    );
+    const deduped = dedupeTrimmed(projectShortNames);
     this.db
       .prepare(
         `INSERT INTO thread_bindings (thread_id, instance_id, project_short_names_json, updated_at)
@@ -504,8 +664,6 @@ export class YouTrackStore {
       .run(threadId, instanceId, JSON.stringify(deduped), now);
     return this.getThreadBinding(threadId);
   }
-
-  // --- Thread <-> Issue M:N links ---
 
   attachIssue(input: {
     threadId: string;
@@ -655,46 +813,12 @@ export class YouTrackStore {
   listThreadIssues(threadId: string): ThreadIssueLink[] {
     const rows = this.db
       .prepare(
-        `SELECT ti.thread_id, ti.instance_id, ti.issue_id, ti.is_primary, ti.source, ti.created_at,
-                i.name AS instance_name, i.base_url,
-                c.summary, c.state, c.assignee, c.resolved, c.url
-         FROM thread_issues ti
-         JOIN instances i ON i.id = ti.instance_id
-         LEFT JOIN issue_cache c ON c.instance_id = ti.instance_id AND c.issue_id = ti.issue_id
+        `${THREAD_ISSUE_SELECT}
          WHERE ti.thread_id = ?
          ORDER BY ti.is_primary DESC, ti.created_at ASC`,
       )
-      .all(threadId) as Array<{
-      thread_id: string;
-      instance_id: string;
-      issue_id: string;
-      is_primary: number;
-      source: string;
-      created_at: number;
-      instance_name: string;
-      base_url: string;
-      summary: string | null;
-      state: string | null;
-      assignee: string | null;
-      resolved: number | null;
-      url: string | null;
-    }>;
-
-    return rows.map((row) => ({
-      threadId: row.thread_id,
-      instanceId: row.instance_id,
-      instanceName: row.instance_name,
-      baseUrl: row.base_url,
-      issueId: row.issue_id,
-      isPrimary: row.is_primary === 1,
-      source: row.source,
-      createdAt: row.created_at,
-      summary: row.summary,
-      state: row.state,
-      assignee: row.assignee,
-      resolved: row.resolved === null ? null : row.resolved === 1,
-      url: row.url ?? makeIssueUrl(row.base_url, row.issue_id),
-    }));
+      .all(threadId) as RawThreadIssueRow[];
+    return rows.map(mapThreadIssueRow);
   }
 
   listPrimaryIssuesForThreads(
@@ -709,48 +833,15 @@ export class YouTrackStore {
     const placeholders = threadIds.map(() => "?").join(", ");
     const rows = this.db
       .prepare(
-        `SELECT ti.thread_id, ti.instance_id, ti.issue_id, ti.is_primary, ti.source, ti.created_at,
-                i.name AS instance_name, i.base_url,
-                c.summary, c.state, c.assignee, c.resolved, c.url
-         FROM thread_issues ti
-         JOIN instances i ON i.id = ti.instance_id
-         LEFT JOIN issue_cache c ON c.instance_id = ti.instance_id AND c.issue_id = ti.issue_id
+        `${THREAD_ISSUE_SELECT}
          WHERE ti.thread_id IN (${placeholders})
          ORDER BY ti.is_primary DESC, ti.created_at ASC`,
       )
-      .all(...threadIds) as Array<{
-      thread_id: string;
-      instance_id: string;
-      issue_id: string;
-      is_primary: number;
-      source: string;
-      created_at: number;
-      instance_name: string;
-      base_url: string;
-      summary: string | null;
-      state: string | null;
-      assignee: string | null;
-      resolved: number | null;
-      url: string | null;
-    }>;
+      .all(...threadIds) as RawThreadIssueRow[];
 
     for (const row of rows) {
       if (result[row.thread_id] !== null) continue;
-      result[row.thread_id] = {
-        threadId: row.thread_id,
-        instanceId: row.instance_id,
-        instanceName: row.instance_name,
-        baseUrl: row.base_url,
-        issueId: row.issue_id,
-        isPrimary: row.is_primary === 1,
-        source: row.source,
-        createdAt: row.created_at,
-        summary: row.summary,
-        state: row.state,
-        assignee: row.assignee,
-        resolved: row.resolved === null ? null : row.resolved === 1,
-        url: row.url ?? makeIssueUrl(row.base_url, row.issue_id),
-      };
+      result[row.thread_id] = mapThreadIssueRow(row);
     }
 
     return result;
@@ -788,8 +879,6 @@ export class YouTrackStore {
     });
     tx();
   }
-
-  // --- Issue cache ---
 
   upsertIssueSummary(issue: YouTrackIssueSummary, fetchedAt = Date.now()): void {
     this.db
@@ -860,45 +949,8 @@ export class YouTrackStore {
          FROM issue_cache
          WHERE instance_id = ? AND issue_id = ?`,
       )
-      .get(instanceId, issueId) as
-      | {
-          instance_id: string;
-          issue_id: string;
-          summary: string;
-          state: string | null;
-          type: string | null;
-          priority: string | null;
-          assignee: string | null;
-          resolved: number;
-          url: string;
-          detail_json: string | null;
-          fetched_at: number;
-        }
-      | undefined;
-    if (!row) return null;
-
-    let detail: YouTrackIssueDetail | null = null;
-    if (row.detail_json) {
-      try {
-        detail = JSON.parse(row.detail_json) as YouTrackIssueDetail;
-      } catch {
-        detail = null;
-      }
-    }
-
-    return {
-      instanceId: row.instance_id,
-      issueId: row.issue_id,
-      summary: row.summary,
-      state: row.state,
-      type: row.type,
-      priority: row.priority,
-      assignee: row.assignee,
-      resolved: row.resolved === 1,
-      url: row.url,
-      detail,
-      fetchedAt: row.fetched_at,
-    };
+      .get(instanceId, issueId) as RawCachedIssueRow | undefined;
+    return row ? mapCachedIssueRow(row) : null;
   }
 
   searchCachedIssues(
@@ -919,19 +971,7 @@ export class YouTrackStore {
          ORDER BY c.fetched_at DESC
          LIMIT 200`,
       )
-      .all(...instanceIds) as Array<{
-      instance_id: string;
-      instance_name: string;
-      issue_id: string;
-      summary: string;
-      state: string | null;
-      type: string | null;
-      priority: string | null;
-      assignee: string | null;
-      resolved: number;
-      url: string;
-      fetched_at: number;
-    }>;
+      .all(...instanceIds) as RawCachedSearchRow[];
 
     const filtered = trimmed
       ? rows.filter(
@@ -941,74 +981,29 @@ export class YouTrackStore {
         )
       : rows;
 
-    return filtered.slice(0, limit).map((row) => ({
-      instanceId: row.instance_id,
-      instanceName: row.instance_name,
-      id: row.issue_id,
-      summary: row.summary,
-      projectShortName: row.issue_id.includes("-")
-        ? row.issue_id.slice(0, row.issue_id.lastIndexOf("-"))
-        : "",
-      state: row.state,
-      type: row.type,
-      priority: row.priority,
-      assignee: row.assignee,
-      resolved: row.resolved === 1,
-      updatedAt: row.fetched_at,
-      createdAt: null,
-      url: row.url,
-    }));
+    return filtered.slice(0, limit).map(mapCachedSearchRow);
   }
-
-  // --- Saved filters ---
 
   listSavedFilters(): SavedFilter[] {
     const rows = this.db
       .prepare(
-        `SELECT id, name, query, instance_id, created_at
+        `SELECT ${SAVED_FILTER_COLUMNS}
          FROM saved_filters
          ORDER BY created_at ASC, name COLLATE NOCASE ASC`,
       )
-      .all() as Array<{
-      id: string;
-      name: string;
-      query: string;
-      instance_id: string | null;
-      created_at: number;
-    }>;
-    return rows.map((row) => ({
-      id: row.id,
-      name: row.name,
-      query: row.query,
-      instanceId: row.instance_id,
-      createdAt: row.created_at,
-    }));
+      .all() as RawSavedFilterRow[];
+    return rows.map(mapSavedFilterRow);
   }
 
   getSavedFilter(id: string): SavedFilter | null {
     const row = this.db
       .prepare(
-        `SELECT id, name, query, instance_id, created_at
+        `SELECT ${SAVED_FILTER_COLUMNS}
          FROM saved_filters
          WHERE id = ?`,
       )
-      .get(id) as
-      | {
-          id: string;
-          name: string;
-          query: string;
-          instance_id: string | null;
-          created_at: number;
-        }
-      | undefined;
-    if (!row) return null;
-    return {
-      id: row.id,
-      name: row.name,
-      query: row.query,
-      instanceId: row.instance_id,
-      createdAt: row.created_at,
-    };
+      .get(id) as RawSavedFilterRow | undefined;
+    return row ? mapSavedFilterRow(row) : null;
   }
 
   saveFilter(input: {
@@ -1038,8 +1033,6 @@ export class YouTrackStore {
     return res.changes > 0;
   }
 
-  // --- AI Summary settings & cache ---
-
   getSummarySettings(): SummarySettings {
     const row = this.db
       .prepare(
@@ -1047,15 +1040,7 @@ export class YouTrackStore {
          FROM summary_settings
          WHERE id = 1`,
       )
-      .get() as
-      | {
-          enabled: number;
-          provider_id: string | null;
-          model: string | null;
-          reasoning_level: string;
-          prompt: string | null;
-        }
-      | undefined;
+      .get() as RawSummarySettingsRow | undefined;
 
     if (!row) {
       return {
@@ -1103,10 +1088,7 @@ export class YouTrackStore {
           ? patch.prompt.trim()
           : null
         : current.prompt;
-    const nextEnabled =
-      patch.enabled !== undefined
-        ? patch.enabled
-        : current.enabled;
+    const nextEnabled = patch.enabled !== undefined ? patch.enabled : current.enabled;
 
     this.db
       .prepare(
@@ -1135,33 +1117,12 @@ export class YouTrackStore {
   getIssueSummary(instanceId: string, issueId: string): IssueAiSummary | null {
     const row = this.db
       .prepare(
-        `SELECT instance_id, issue_id, issue_updated_at, provider_id, model, prompt_hash, summary, generated_at
+        `SELECT ${ISSUE_SUMMARY_COLUMNS}
          FROM issue_summaries
          WHERE instance_id = ? AND issue_id = ?`,
       )
-      .get(instanceId, issueId) as
-      | {
-          instance_id: string;
-          issue_id: string;
-          issue_updated_at: number | null;
-          provider_id: string;
-          model: string;
-          prompt_hash: string;
-          summary: string;
-          generated_at: number;
-        }
-      | undefined;
-    if (!row) return null;
-    return {
-      instanceId: row.instance_id,
-      issueId: row.issue_id,
-      issueUpdatedAt: row.issue_updated_at,
-      providerId: row.provider_id,
-      model: row.model,
-      promptHash: row.prompt_hash,
-      summary: row.summary,
-      generatedAt: row.generated_at,
-    };
+      .get(instanceId, issueId) as RawIssueSummaryRow | undefined;
+    return row ? mapIssueSummaryRow(row) : null;
   }
 
   getIssueSummariesBatch(
@@ -1170,38 +1131,32 @@ export class YouTrackStore {
     const map = new Map<string, IssueAiSummary>();
     if (items.length === 0) return map;
 
-    const stmt = this.db.prepare(
-      `SELECT instance_id, issue_id, issue_updated_at, provider_id, model, prompt_hash, summary, generated_at
-       FROM issue_summaries
-       WHERE instance_id = ? AND issue_id = ?`,
-    );
-
+    const unique: Array<{ instanceId: string; issueId: string }> = [];
+    const seen = new Set<string>();
     for (const item of items) {
-      const key = `${item.instanceId}::${item.issueId}`;
-      if (map.has(key)) continue;
-      const row = stmt.get(item.instanceId, item.issueId) as
-        | {
-            instance_id: string;
-            issue_id: string;
-            issue_updated_at: number | null;
-            provider_id: string;
-            model: string;
-            prompt_hash: string;
-            summary: string;
-            generated_at: number;
-          }
-        | undefined;
-      if (row) {
-        map.set(key, {
-          instanceId: row.instance_id,
-          issueId: row.issue_id,
-          issueUpdatedAt: row.issue_updated_at,
-          providerId: row.provider_id,
-          model: row.model,
-          promptHash: row.prompt_hash,
-          summary: row.summary,
-          generatedAt: row.generated_at,
-        });
+      const key = makeIssueKey(item.instanceId, item.issueId);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      unique.push(item);
+    }
+
+    for (let offset = 0; offset < unique.length; offset += ISSUE_SUMMARY_BATCH_CHUNK_SIZE) {
+      const chunk = unique.slice(offset, offset + ISSUE_SUMMARY_BATCH_CHUNK_SIZE);
+      const placeholders = chunk.map(() => "(?, ?)").join(", ");
+      const params: string[] = [];
+      for (const item of chunk) {
+        params.push(item.instanceId, item.issueId);
+      }
+      const rows = this.db
+        .prepare(
+          `SELECT ${ISSUE_SUMMARY_COLUMNS}
+           FROM issue_summaries
+           WHERE (instance_id, issue_id) IN (VALUES ${placeholders})`,
+        )
+        .all(...params) as RawIssueSummaryRow[];
+
+      for (const row of rows) {
+        map.set(makeIssueKey(row.instance_id, row.issue_id), mapIssueSummaryRow(row));
       }
     }
 
