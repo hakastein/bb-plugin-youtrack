@@ -788,7 +788,7 @@ describe("bb-plugin-youtrack server", () => {
     })) as { settings: { promptTemplate: string | null; defaultPromptTemplate: string } };
     expect(tplSetRpc.settings).toEqual({
       promptTemplate: "{{url}}\n{{id}}: {{summary}}",
-      defaultPromptTemplate: "{{url}}",
+      defaultPromptTemplate: "Implement {{mention}}",
     });
 
     const tplCliGet = await harness.behavior.runCli(["start-template", "--json"]);

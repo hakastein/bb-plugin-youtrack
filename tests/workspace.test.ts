@@ -377,4 +377,56 @@ describe("YouTrackWorkspace", () => {
       (err: unknown) => err instanceof WorkspaceError && err.code === "not_found",
     );
   });
+
+  it("auto-attaches issues from BB PromptInput plugin mention resources", async () => {
+    const ctx = createTestWorkspace();
+    openDbs.push(ctx.db);
+
+    await ctx.workspace.saveInstance({
+      id: "youtrack",
+      name: "Work",
+      baseUrl: "https://work.yt.example",
+      token: "perm:work",
+    });
+
+    const attached = ctx.workspace.autoAttachFromMessage({
+      threadId: "thr_mention",
+      projectId: null,
+      branchName: null,
+      text: "Implement @DEV-1",
+      blocks: [
+        {
+          type: "text",
+          text: "Implement @DEV-1",
+          mentions: [
+            {
+              start: 10,
+              end: 16,
+              resource: {
+                kind: "plugin",
+                pluginId: "youtrack",
+                itemId: "youtrack:youtrack::DEV-1",
+                label: "DEV-1",
+              },
+            },
+            {
+              start: 0,
+              end: 5,
+              resource: {
+                kind: "plugin",
+                pluginId: "youtrack",
+                itemId: "other-provider:youtrack::DEV-2",
+                label: "DEV-2",
+              },
+            },
+          ],
+        },
+      ],
+    });
+
+    expect(attached).toBe(true);
+    expect(ctx.store.listThreadIssues("thr_mention").map((i) => `${i.instanceId}::${i.issueId}`)).toEqual([
+      "youtrack::DEV-1",
+    ]);
+  });
 });

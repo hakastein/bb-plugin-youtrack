@@ -4,7 +4,11 @@ import {
 } from "@get-bb/plugin-sdk";
 import { registerYouTrackCli } from "./lib/cli";
 import { createTsYouTrackGateway, type YouTrackGateway } from "./lib/gateway";
-import { AttachmentTargetError, formatError } from "./lib/resolver";
+import {
+  AttachmentTargetError,
+  formatError,
+  YOUTRACK_MENTION_PROVIDER_ID,
+} from "./lib/resolver";
 import {
   rpcContract,
   STATE_CHANGED_CHANNEL,
@@ -244,7 +248,7 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
     );
 
     bb.ui.registerMentionProvider({
-      id: "youtrack",
+      id: YOUTRACK_MENTION_PROVIDER_ID,
       label: "YouTrack",
       triggers: ["@"],
       search: ({ query, projectId, threadId }) =>

@@ -58,7 +58,7 @@ function makePluginState(overrides?: Partial<PluginState>): PluginState {
     },
     startThreadSettings: {
       promptTemplate: null,
-      defaultPromptTemplate: "{{url}}",
+      defaultPromptTemplate: "Implement {{mention}}",
     },
     ...overrides,
   };

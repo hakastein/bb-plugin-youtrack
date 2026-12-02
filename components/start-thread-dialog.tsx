@@ -1,6 +1,7 @@
 import { useMemo } from "react";
 import {
   experimental_NewThreadComposer as NewThreadComposer,
+  experimental_usePluginId,
   useBbNavigate,
   useRpc,
   useSdk,
@@ -17,7 +18,10 @@ import { useI18n } from "@/lib/i18n";
 import { usePluginStateQuery } from "@/lib/queries";
 import { formatError } from "@/lib/resolver";
 import type { rpcContract } from "@/lib/rpc-contract";
-import { renderStartThreadPrompt } from "@/lib/start-thread-template";
+import {
+  attachStartThreadIssueMentions,
+  renderStartThreadPrompt,
+} from "@/lib/start-thread-template";
 import type { YouTrackIssueDetail } from "@/lib/types";
 
 interface StartThreadDialogProps {
@@ -36,6 +40,7 @@ export function StartThreadDialog({
   const sdk = useSdk();
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
+  const pluginId = experimental_usePluginId();
   const { t } = useI18n();
   const { data: pluginState, isLoading } = usePluginStateQuery(open);
 
@@ -65,6 +70,7 @@ export function StartThreadDialog({
               onSubmit={async (request) => {
                 const created = await sdk.threads.spawn({
                   ...request,
+                  input: attachStartThreadIssueMentions(request.input, issue, pluginId),
                   title: `${issue.id}: ${issue.summary}`.slice(0, 120),
                 });
                 try {

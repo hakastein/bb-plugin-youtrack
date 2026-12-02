@@ -1,6 +1,10 @@
+import type { NewThreadRequest } from "@get-bb/plugin-sdk/app";
+import { encodeWireMentionItemId, YOUTRACK_MENTION_PROVIDER_ID } from "./resolver";
 import type { YouTrackIssueDetail } from "./types";
 
-export const DEFAULT_START_THREAD_TEMPLATE = "{{url}}";
+type StartThreadPromptInput = NewThreadRequest["input"][number];
+
+export const DEFAULT_START_THREAD_TEMPLATE = "Implement {{mention}}";
 
 export interface StartThreadPlaceholder {
   readonly token: string;
@@ -8,6 +12,7 @@ export interface StartThreadPlaceholder {
 }
 
 export const START_THREAD_PLACEHOLDERS: readonly StartThreadPlaceholder[] = [
+  { token: "{{mention}}", insertText: "{{mention}}" },
   { token: "{{url}}", insertText: "{{url}}" },
   { token: "{{id}}", insertText: "{{id}}" },
   { token: "{{summary}}", insertText: "{{summary}}" },
@@ -89,6 +94,8 @@ function resolvePlaceholder(issue: YouTrackIssueDetail, rawKey: string): string 
   }
 
   switch (key) {
+    case "mention":
+      return `@${issue.id}`;
     case "url":
       return issue.url;
     case "id":
@@ -144,4 +151,52 @@ export function renderStartThreadPrompt(
     .join("\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
+}
+
+function escapeRegExp(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+// Converts plain `@ISSUE-ID` tokens in submitted prompt blocks into live BB plugin mentions.
+export function attachStartThreadIssueMentions(
+  input: readonly StartThreadPromptInput[],
+  issue: Pick<YouTrackIssueDetail, "instanceId" | "id">,
+  pluginId: string,
+  providerId = YOUTRACK_MENTION_PROVIDER_ID,
+): StartThreadPromptInput[] {
+  const token = `@${issue.id}`;
+  const pattern = new RegExp(`(?<![A-Za-z0-9_])${escapeRegExp(token)}(?![A-Za-z0-9_-])`, "gi");
+  const wireItemId = encodeWireMentionItemId(issue.instanceId, issue.id, providerId);
+  const icon = `${pluginId}/youtrack`;
+
+  return input.map((block) => {
+    if (block.type !== "text" || !block.text) return block;
+
+    const existing = block.mentions ?? [];
+    const added: typeof existing = [];
+    for (const match of block.text.matchAll(pattern)) {
+      const start = match.index;
+      if (start === undefined) continue;
+      const end = start + match[0].length;
+      const overlaps = existing.some((m) => start < m.end && end > m.start);
+      if (overlaps) continue;
+      added.push({
+        start,
+        end,
+        resource: {
+          kind: "plugin",
+          pluginId,
+          itemId: wireItemId,
+          label: issue.id,
+          icon,
+        },
+      });
+    }
+
+    if (added.length === 0) return block;
+    return {
+      ...block,
+      mentions: [...existing, ...added].sort((a, b) => a.start - b.start),
+    };
+  });
 }

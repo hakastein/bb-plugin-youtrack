@@ -331,6 +331,8 @@ export function formatMentionContext(detail: YouTrackIssueDetail): string {
   return lines.join("\n");
 }
 
+export const YOUTRACK_MENTION_PROVIDER_ID = "youtrack";
+
 export function encodeMentionItemId(instanceId: string, issueId: string): string {
   return makeIssueKey(instanceId, issueId);
 }
@@ -344,6 +346,27 @@ export function decodeMentionItemId(
   const issueId = normalizeIssueId(itemId.slice(sep + 2));
   if (!INSTANCE_ID_REGEX.test(instanceId) || !issueId) return null;
   return { instanceId, issueId };
+}
+
+// BB encodes plugin mention wire IDs as "<providerId>:<itemId>" (single colon before "::").
+export function encodeWireMentionItemId(
+  instanceId: string,
+  issueId: string,
+  providerId = YOUTRACK_MENTION_PROVIDER_ID,
+): string {
+  return `${providerId}:${encodeMentionItemId(instanceId, issueId)}`;
+}
+
+export function decodeWireMentionItemId(
+  rawItemId: string,
+  expectedProviderId = YOUTRACK_MENTION_PROVIDER_ID,
+): { instanceId: string; issueId: string } | null {
+  const providerPrefix = rawItemId.match(/^([a-zA-Z0-9_-]+):([^:].*)$/);
+  if (providerPrefix) {
+    if (providerPrefix[1] !== expectedProviderId) return null;
+    return decodeMentionItemId(providerPrefix[2]!);
+  }
+  return decodeMentionItemId(rawItemId);
 }
 
 export function buildAttachmentProxyUrl(

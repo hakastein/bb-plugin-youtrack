@@ -6,6 +6,7 @@ import type {
 import {
   buildIssueUrl,
   decodeMentionItemId,
+  decodeWireMentionItemId,
   encodeMentionItemId,
   extractIssueIdFromBranch,
   extractIssueUrlsFromText,
@@ -124,11 +125,19 @@ function extractMentionedYouTrackIds(
     for (const mention of mentions) {
       if (!mention || typeof mention !== "object") continue;
       const m = mention as Record<string, unknown>;
-      if (m.kind !== "plugin") continue;
-      if (typeof m.pluginId === "string" && m.pluginId !== pluginId) continue;
-      const rawId = typeof m.id === "string" ? m.id : null;
+      const resource = (
+        m.resource && typeof m.resource === "object" ? m.resource : m
+      ) as Record<string, unknown>;
+      if (resource.kind !== "plugin") continue;
+      if (typeof resource.pluginId === "string" && resource.pluginId !== pluginId) continue;
+      const rawId =
+        typeof resource.itemId === "string"
+          ? resource.itemId
+          : typeof resource.id === "string"
+            ? resource.id
+            : null;
       if (!rawId) continue;
-      const decoded = decodeMentionItemId(rawId);
+      const decoded = decodeWireMentionItemId(rawId);
       if (!decoded) continue;
       const key = makeIssueKey(decoded.instanceId, decoded.issueId);
       if (!seen.has(key)) {

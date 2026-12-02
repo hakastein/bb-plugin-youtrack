@@ -99,8 +99,8 @@ const EN_MESSAGES = {
   // Settings: Start thread template
   "settings.startThread.title": "Start thread template",
   "settings.startThread.description":
-    "Template for the initial prompt when starting a thread from an issue. Defaults to the issue URL.",
-  "settings.startThread.templateLabel": "Prompt template (blank = {{url}})",
+    "Initial prompt template when starting a thread from an issue. {{mention}} attaches a YouTrack @-mention on send.",
+  "settings.startThread.templateLabel": "Prompt template (blank = Implement {{mention}})",
   "settings.startThread.templateAriaLabel": "Start thread prompt template",
   "settings.startThread.placeholdersLabel": "Placeholders (click to insert)",
   "settings.startThread.previewLabel": "Preview",
@@ -305,8 +305,8 @@ export const MESSAGES: Record<UiLocale, Record<MessageKey, string>> = {
     // Settings: Start thread template
     "settings.startThread.title": "Шаблон старта треда",
     "settings.startThread.description":
-      "Шаблон стартового промпта при создании треда из задачи. По умолчанию подставляется только ссылка на задачу.",
-    "settings.startThread.templateLabel": "Шаблон промпта (пусто = {{url}})",
+      "Шаблон стартового промпта при создании треда из задачи. {{mention}} при отправке превращается в @-упоминание YouTrack.",
+    "settings.startThread.templateLabel": "Шаблон промпта (пусто = Implement {{mention}})",
     "settings.startThread.templateAriaLabel": "Шаблон промпта старта треда",
     "settings.startThread.placeholdersLabel": "Плейсхолдеры (клик — вставить)",
     "settings.startThread.previewLabel": "Предпросмотр",
