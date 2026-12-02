@@ -6,7 +6,7 @@ Connect work and personal YouTrack servers inside BB with strict per-project sco
 - **No-guessing project mapping**: Map each BB project to a YouTrack instance and optional project codes in **Settings -> YouTrack**. Unmapped and projectless threads never guess prefixes or linkify tokens such as `UTF-8` or `HTTP-2`.
 - **Autolinks and inline cards**: Real issue keys (`DEV-123`) in messages become interactive links with hover previews (summary, state, assignee, optional AI summary). Click to open in the thread side panel, or Cmd/Ctrl+click to open in YouTrack. Messages can also render inline cards with `::youtrack{id="DEV-123"}`.
 - **Composer `@`-mentions**: Search YouTrack issues by ID or text and attach compact structured context (ID, URL, metadata, description, related issues) when sending a prompt.
-- **Many-to-many thread links**: Auto-attach issues from `@`-mentions, pasted issue URLs, or mapped git branch names, surfaced in sidebar badges, thread header chips, the thread context card, and the `YouTrack` thread side tab.
+- **Many-to-many thread links**: Auto-attach issues from `@`-mentions, pasted issue URLs, or mapped git branch names, surfaced in sidebar badges, the thread header issue menu, the thread context card, and the `YouTrack` thread side tab.
 - **Read-only YouTrack sidebar**: Browse issues across all instances or one instance as a list or state-grouped board, search with native YouTrack queries, save custom filters, view proxied attachments and comments, and launch a new linked thread.
 - **Optional AI issue summaries**: Generate 2-3 sentence summaries cached in SQLite using any AI provider configured in BB, automatically skipping short issues and refreshing when an issue or prompt changes.
 

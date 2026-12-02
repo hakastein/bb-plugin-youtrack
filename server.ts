@@ -200,7 +200,6 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
         runRpc(() => workspace.getThreadScope(threadId, projectId)),
       thread_binding_set: (input) => runRpc(() => workspace.setThreadBinding(input)),
       thread_issue_attach: (input) => runRpc(() => workspace.attachIssue(input)),
-      thread_issue_detach: (input) => runRpc(() => workspace.detachIssue(input)),
       thread_issue_set_primary: (input) => runRpc(() => workspace.setPrimaryIssue(input)),
       threads_primary_issues: ({ keys }) =>
         runRpc(() => workspace.listPrimaryIssuesForThreads(keys)),
