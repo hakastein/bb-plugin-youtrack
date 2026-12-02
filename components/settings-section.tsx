@@ -1,5 +1,6 @@
 import { InstancesCard } from "@/components/settings/instances-card";
 import { ProjectMappingsCard } from "@/components/settings/project-mappings-card";
+import { StartThreadSettingsCard } from "@/components/settings/start-thread-settings-card";
 import { SummarySettingsCard } from "@/components/settings/summary-settings-card";
 import { useI18n } from "@/lib/i18n";
 import { usePluginStateQuery } from "@/lib/queries";
@@ -28,6 +29,10 @@ export function YouTrackSettingsSection() {
         instances={state.instances}
         projects={state.projects}
         mappings={state.mappings}
+        onMutated={refetch}
+      />
+      <StartThreadSettingsCard
+        startThreadSettings={state.startThreadSettings}
         onMutated={refetch}
       />
       <SummarySettingsCard summarySettings={state.summarySettings} onMutated={refetch} />

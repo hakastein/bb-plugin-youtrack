@@ -6,6 +6,7 @@ import {
   projectMappingSchema,
   resolvedThreadScopeSchema,
   savedFilterSchema,
+  startThreadSettingsSchema,
   summarySettingsSchema,
   threadBindingSchema,
   threadIssueLinkSchema,
@@ -55,8 +56,20 @@ export const rpcContract = defineRpcContract({
       mappings: z.array(projectMappingSchema),
       savedFilters: z.array(savedFilterSchema),
       summarySettings: summarySettingsSchema,
+      startThreadSettings: startThreadSettingsSchema,
     }),
     tags: () => ["state"],
+  },
+
+  start_thread_settings_set: {
+    input: z
+      .object({
+        promptTemplate: z.string().nullable(),
+      })
+      .strict(),
+    output: z.object({
+      settings: startThreadSettingsSchema,
+    }),
   },
 
   summary_settings_get: {

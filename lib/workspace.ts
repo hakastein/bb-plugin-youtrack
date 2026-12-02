@@ -185,7 +185,18 @@ export class YouTrackWorkspace {
       mappings: this.store.listProjectMappings(),
       savedFilters: this.store.listSavedFilters(),
       summarySettings: this.summaryService.getSettings(),
+      startThreadSettings: this.store.getStartThreadSettings(),
     };
+  }
+
+  getStartThreadSettings() {
+    return this.store.getStartThreadSettings();
+  }
+
+  updateStartThreadSettings(promptTemplate: string | null, reason = "start-thread-settings-updated") {
+    const settings = this.store.setStartThreadSettings(promptTemplate);
+    this.notify(reason, ["state"]);
+    return settings;
   }
 
   async listInstanceViews(): Promise<YouTrackInstanceView[]> {

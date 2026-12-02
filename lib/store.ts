@@ -1,11 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
 import { buildIssueUrl, getIssueProjectPrefix, makeIssueKey } from "./resolver";
+import { DEFAULT_START_THREAD_TEMPLATE } from "./start-thread-template";
 import { DEFAULT_SUMMARY_PROMPT, DEFAULT_SUMMARY_REASONING_LEVEL } from "./summary";
 import type {
   IssueAiSummary,
   ProjectMapping,
   SavedFilter,
+  StartThreadSettings,
   SummarySettings,
   ThreadBinding,
   ThreadIssueLink,
@@ -110,6 +112,11 @@ export const MIGRATIONS: readonly string[] = [
     model TEXT,
     reasoning_level TEXT NOT NULL DEFAULT 'low',
     prompt TEXT,
+    updated_at INTEGER NOT NULL
+  )`,
+  `CREATE TABLE IF NOT EXISTS start_thread_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    prompt_template TEXT,
     updated_at INTEGER NOT NULL
   )`,
 ];
@@ -1195,6 +1202,37 @@ export class YouTrackStore {
       .prepare("DELETE FROM issue_summaries WHERE instance_id = ? AND issue_id = ?")
       .run(instanceId, issueId);
     return res.changes > 0;
+  }
+
+  getStartThreadSettings(): StartThreadSettings {
+    const row = this.db
+      .prepare("SELECT prompt_template FROM start_thread_settings WHERE id = 1")
+      .get() as { prompt_template: string | null } | undefined;
+
+    return {
+      promptTemplate: row?.prompt_template ?? null,
+      defaultPromptTemplate: DEFAULT_START_THREAD_TEMPLATE,
+    };
+  }
+
+  setStartThreadSettings(
+    promptTemplate: string | null,
+    now = Date.now(),
+  ): StartThreadSettings {
+    const normalized =
+      promptTemplate && promptTemplate.trim().length > 0 ? promptTemplate.trim() : null;
+
+    this.db
+      .prepare(
+        `INSERT INTO start_thread_settings (id, prompt_template, updated_at)
+         VALUES (1, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           prompt_template = excluded.prompt_template,
+           updated_at = excluded.updated_at`,
+      )
+      .run(normalized, now);
+
+    return this.getStartThreadSettings();
   }
 
   countLinks(): number {

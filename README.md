@@ -9,7 +9,7 @@ Multi-instance [YouTrack](https://www.jetbrains.com/youtrack/) integration for B
 - **Many-to-many issue ↔ thread links** — Link multiple issues to a thread and track multiple threads per issue. Links surface in sidebar row badges, thread header chips, the thread context card, and the `YouTrack` thread side tab. Issues auto-attach from `@`-mentions, pasted YouTrack URLs, and mapped git branch names (such as `feature/DEV-123-fix`).
 - **Message autolinkification & inline cards** — Turns real project issue keys (`DEV-123`) in messages into interactive links with hover tooltips (`summary`, `State`, `Assignee`, optional AI summary). Click to open the issue in the thread side panel, or `Cmd/Ctrl+click` (or middle-click) to open in YouTrack. Skips `<a>`, `<code>`, `<pre>`, navigation sidebars, and editors, and never matches unrelated tokens like `UTF-8` or `HTTP-2`. Messages can also embed inline cards via `::youtrack{id="DEV-123"}`.
 - **Composer `@`-mentions** — Search issues by ID or text from the composer and inject compact structured context (ID, URL, status, description, related issues) into the prompt.
-- **Read-only YouTrack sidebar** — Switch between all instances or a single instance, view results as a **List** or **Board** grouped by state, search with native YouTrack query syntax, save reusable filters, inspect proxied attachments and comments, and click **Start thread** to launch a pre-filled BB thread linked to the issue.
+- **Read-only YouTrack sidebar** — Switch between all instances or a single instance, view results as a **List** or **Board** grouped by state, search with native YouTrack query syntax, save reusable filters, inspect proxied attachments and comments, and click **Start thread** to launch a linked BB thread with a customizable prompt template (defaulting to `{{url}}`, supporting YouTrack placeholders such as `{{id}}`, `{{summary}}`, `{{description}}`, `{{state}}`, `{{assignee}}`, `{{links}}`, `{{aiSummary}}`, and `{{field:Name}}`).
 - **Optional AI issue summaries** — Generate concise 2–3 sentence summaries cached in SQLite using any AI provider configured in BB. Short issues are shown directly without spawning a summary worker, and cached summaries refresh automatically when an issue or prompt changes.
 - **CLI & bundled agent skill** — Full `bb youtrack` command suite with `--json` output and a bundled `youtrack-bb` skill (`skills/youtrack-bb/SKILL.md`).
 
@@ -99,10 +99,11 @@ bb youtrack threads <issue-or-url> [--instance <id>] [--json]
 bb youtrack show <issue-or-url> [--instance <id>] [--refresh] [--json]
 ```
 
-### AI summary settings
+### AI summary and Start Thread template settings
 
 ```sh
 bb youtrack summary-config [--enable|--disable] [--provider <id>] [--model <id>] [--reasoning <level>] [--prompt <text>|--reset-prompt] [--json]
+bb youtrack start-template [--template <text>|--reset] [--json]
 ```
 
 ## Development

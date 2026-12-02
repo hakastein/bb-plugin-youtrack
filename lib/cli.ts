@@ -741,6 +741,46 @@ export function registerYouTrackCli(bb: BbPluginApi, workspace: YouTrackWorkspac
             return { exitCode: 0, stdout: lines.join("\n") };
           },
         }),
+
+        "start-template": cliCommand({
+          summary: "Inspect or configure the Start Thread prompt template",
+          options: {
+            template: {
+              type: "string",
+              description: "Custom prompt template with YouTrack placeholders (e.g. {{url}})",
+            },
+            reset: {
+              type: "boolean",
+              description: "Reset prompt template back to the built-in default ({{url}})",
+            },
+            json: { type: "boolean", description: "Emit machine-readable JSON" },
+          },
+          async run(input) {
+            if (input.options.template !== undefined && input.options.reset) {
+              throw new PluginCliError("Cannot pass both --template and --reset.", {
+                code: "conflicting_options",
+              });
+            }
+
+            const settings = input.options.reset
+              ? workspace.updateStartThreadSettings(null, "cli-start-template")
+              : input.options.template !== undefined
+                ? workspace.updateStartThreadSettings(
+                    input.options.template,
+                    "cli-start-template",
+                  )
+                : workspace.getStartThreadSettings();
+
+            if (input.options.json) return jsonResult({ settings });
+
+            const effective = settings.promptTemplate ?? settings.defaultPromptTemplate;
+            const lines = [
+              `Template: ${settings.promptTemplate ? "custom" : "built-in default"}`,
+              effective,
+            ];
+            return { exitCode: 0, stdout: lines.join("\n") };
+          },
+        }),
       },
     }),
   );

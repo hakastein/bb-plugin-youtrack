@@ -96,6 +96,18 @@ const EN_MESSAGES = {
   "settings.summary.saveButton": "Save summary settings",
   "settings.summary.savedToast": "AI summary settings saved",
 
+  // Settings: Start thread template
+  "settings.startThread.title": "Start thread template",
+  "settings.startThread.description":
+    "Template for the initial prompt when starting a thread from an issue. Defaults to the issue URL.",
+  "settings.startThread.templateLabel": "Prompt template (blank = {{url}})",
+  "settings.startThread.templateAriaLabel": "Start thread prompt template",
+  "settings.startThread.placeholdersLabel": "Placeholders (click to insert)",
+  "settings.startThread.previewLabel": "Preview",
+  "settings.startThread.resetDefault": "Reset default",
+  "settings.startThread.saveButton": "Save template",
+  "settings.startThread.savedToast": "Start thread template saved",
+
   // Navigation panel
   "nav.allCount": "All ({count})",
   "nav.list": "List",
@@ -289,6 +301,18 @@ export const MESSAGES: Record<UiLocale, Record<MessageKey, string>> = {
     "settings.summary.saveButton": "Сохранить настройки",
     "settings.summary.savedToast": "Настройки ИИ-резюме сохранены",
 
+    // Settings: Start thread template
+    "settings.startThread.title": "Шаблон старта треда",
+    "settings.startThread.description":
+      "Шаблон стартового промпта при создании треда из задачи. По умолчанию подставляется только ссылка на задачу.",
+    "settings.startThread.templateLabel": "Шаблон промпта (пусто = {{url}})",
+    "settings.startThread.templateAriaLabel": "Шаблон промпта старта треда",
+    "settings.startThread.placeholdersLabel": "Плейсхолдеры (клик — вставить)",
+    "settings.startThread.previewLabel": "Предпросмотр",
+    "settings.startThread.resetDefault": "Сбросить",
+    "settings.startThread.saveButton": "Сохранить шаблон",
+    "settings.startThread.savedToast": "Шаблон старта треда сохранён",
+
     // Navigation panel
     "nav.allCount": "Все ({count})",
     "nav.list": "Список",
@@ -392,22 +416,43 @@ function normalizeLocaleCandidate(value: string | null | undefined): string | nu
   return trimmed.length > 0 ? trimmed : null;
 }
 
-export function resolveUiLocale(override?: string | null): UiLocale {
-  const candidate =
-    normalizeLocaleCandidate(override) ??
-    (typeof document !== "undefined"
-      ? normalizeLocaleCandidate(document.documentElement?.lang)
-      : null) ??
-    (typeof navigator !== "undefined"
-      ? normalizeLocaleCandidate(navigator.languages?.[0] ?? navigator.language)
-      : null);
+function isRussianTag(tag: string | null): boolean {
+  return Boolean(tag && (tag === "ru" || tag.startsWith("ru-") || tag.startsWith("ru_")));
+}
 
-  if (
-    candidate &&
-    (candidate === "ru" || candidate.startsWith("ru-") || candidate.startsWith("ru_"))
-  ) {
+function resolveSystemLocaleCandidate(): string | null {
+  if (typeof navigator !== "undefined") {
+    const nav = normalizeLocaleCandidate(navigator.languages?.[0] ?? navigator.language);
+    if (nav) return nav;
+  }
+  try {
+    return normalizeLocaleCandidate(Intl.DateTimeFormat().resolvedOptions().locale);
+  } catch {
+    return null;
+  }
+}
+
+// Prefers an explicit non-default <html lang> override, then falls back to OS/browser locale
+// so BB's default <html lang="en"> never masks the user's system language.
+export function resolveUiLocale(override?: string | null): UiLocale {
+  const explicit = normalizeLocaleCandidate(override);
+  if (explicit) {
+    return isRussianTag(explicit) ? "ru" : "en";
+  }
+
+  const docLang =
+    typeof document !== "undefined"
+      ? normalizeLocaleCandidate(document.documentElement?.lang)
+      : null;
+  if (isRussianTag(docLang)) {
     return "ru";
   }
+
+  const systemLocale = resolveSystemLocaleCandidate();
+  if (isRussianTag(systemLocale)) {
+    return "ru";
+  }
+
   return "en";
 }
 

@@ -782,6 +782,25 @@ describe("bb-plugin-youtrack server", () => {
     expect(resetParsed.settings.enabled).toBe(false);
     expect(resetParsed.settings.prompt).toBeNull();
 
+    // Start-thread prompt template via RPC and CLI
+    const tplSetRpc = (await harness.behavior.callRpc("start_thread_settings_set", {
+      promptTemplate: "{{url}}\n{{id}}: {{summary}}",
+    })) as { settings: { promptTemplate: string | null; defaultPromptTemplate: string } };
+    expect(tplSetRpc.settings).toEqual({
+      promptTemplate: "{{url}}\n{{id}}: {{summary}}",
+      defaultPromptTemplate: "{{url}}",
+    });
+
+    const tplCliGet = await harness.behavior.runCli(["start-template", "--json"]);
+    expect(tplCliGet.exitCode).toBe(0);
+    expect(JSON.parse(tplCliGet.stdout).settings.promptTemplate).toBe(
+      "{{url}}\n{{id}}: {{summary}}",
+    );
+
+    const tplCliReset = await harness.behavior.runCli(["start-template", "--reset", "--json"]);
+    expect(tplCliReset.exitCode).toBe(0);
+    expect(JSON.parse(tplCliReset.stdout).settings.promptTemplate).toBeNull();
+
     await harness.lifecycle.dispose();
   });
 });

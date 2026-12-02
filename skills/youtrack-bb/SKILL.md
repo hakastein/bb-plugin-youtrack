@@ -19,6 +19,7 @@ bb youtrack map set <bb-project-id> --instance <id> [--projects <codes>] [--json
 bb youtrack map remove <bb-project-id> [--json]
 bb youtrack map bulk --instance <id> [--exclude <id1,id2>] [--all] [--json]
 bb youtrack summary-config [--enable|--disable] [--provider <id>] [--model <id>] [--reasoning <level>] [--prompt <text>|--reset-prompt] [--json]
+bb youtrack start-template [--template <text>|--reset] [--json]
 ```
 
 - When helping the user configure YouTrack: check `bb youtrack status --json` and `bb youtrack map list --json` first. To bind all currently unmapped BB projects to an instance in one command, run `bb youtrack map bulk --instance <id>` (pass `--exclude proj_a,proj_b` to skip specific projects, or `--all` to overwrite existing mappings).

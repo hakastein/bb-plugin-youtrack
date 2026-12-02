@@ -178,6 +178,12 @@ export const summarySettingsSchema = z.object({
 });
 export type SummarySettings = z.infer<typeof summarySettingsSchema>;
 
+export const startThreadSettingsSchema = z.object({
+  promptTemplate: z.string().nullable(),
+  defaultPromptTemplate: z.string(),
+});
+export type StartThreadSettings = z.infer<typeof startThreadSettingsSchema>;
+
 export const issueAiSummarySchema = z.object({
   instanceId: z.string(),
   issueId: z.string(),

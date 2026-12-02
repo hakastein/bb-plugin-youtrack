@@ -47,11 +47,15 @@ describe("i18n catalog and helpers", () => {
     expect(resolveUiLocale("de")).toBe("en");
   });
 
-  it("falls back to document.documentElement.lang, then navigator, then en", () => {
+  it("prefers system locale over default English <html lang='en'>, while honoring non-English <html lang>", () => {
+    vi.stubGlobal("document", { documentElement: { lang: "en" } });
+    vi.stubGlobal("navigator", { languages: ["ru-RU", "en-US"], language: "ru-RU" });
+    expect(resolveUiLocale(null)).toBe("ru");
+    expect(resolveUiLocale("en-US")).toBe("en");
+
     vi.stubGlobal("document", { documentElement: { lang: "ru-RU" } });
     vi.stubGlobal("navigator", { languages: ["en-US"], language: "en-US" });
     expect(resolveUiLocale(null)).toBe("ru");
-    expect(resolveUiLocale("en-US")).toBe("en");
 
     vi.stubGlobal("document", { documentElement: { lang: "" } });
     vi.stubGlobal("navigator", { languages: ["ru"], language: "en-US" });
@@ -59,9 +63,6 @@ describe("i18n catalog and helpers", () => {
 
     vi.stubGlobal("document", undefined);
     vi.stubGlobal("navigator", { languages: [], language: "de-DE" });
-    expect(resolveUiLocale(null)).toBe("en");
-
-    vi.stubGlobal("navigator", undefined);
     expect(resolveUiLocale(null)).toBe("en");
   });
 

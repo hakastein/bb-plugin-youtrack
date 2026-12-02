@@ -166,6 +166,8 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
 
     bb.rpc.register(rpcContract, {
       state_get: () => runRpc(() => workspace.buildState()),
+      start_thread_settings_set: ({ promptTemplate }) =>
+        runRpc(() => ({ settings: workspace.updateStartThreadSettings(promptTemplate) })),
       summary_settings_get: () => runRpc(() => workspace.getSummarySettings()),
       summary_settings_set: (input) =>
         runRpc(() => ({ settings: workspace.updateSummarySettings(input) })),

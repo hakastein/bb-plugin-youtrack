@@ -56,6 +56,10 @@ function makePluginState(overrides?: Partial<PluginState>): PluginState {
       prompt: null,
       defaultPrompt: "Default prompt",
     },
+    startThreadSettings: {
+      promptTemplate: null,
+      defaultPromptTemplate: "{{url}}",
+    },
     ...overrides,
   };
 }
@@ -423,6 +427,7 @@ describe("bb-plugin-youtrack frontend app registration", () => {
 
     expect(await settingsSlot.findByText("Инстансы YouTrack (1)")).toBeTruthy();
     expect(settingsSlot.getByText("Привязки проектов BB (1)")).toBeTruthy();
+    expect(settingsSlot.getByText("Шаблон старта треда")).toBeTruthy();
     expect(settingsSlot.getByText("ИИ-резюме задач")).toBeTruthy();
 
     const instanceSelect = settingsSlot.getByLabelText(
@@ -431,16 +436,21 @@ describe("bb-plugin-youtrack frontend app registration", () => {
     const codesInput = settingsSlot.getByLabelText(
       "Коды проектов YouTrack для Alpha",
     ) as HTMLInputElement;
+    const templateTextarea = settingsSlot.getByLabelText(
+      "Шаблон промпта старта треда",
+    ) as HTMLTextAreaElement;
     const promptTextarea = settingsSlot.getByLabelText(
       "Промпт для ИИ-резюме",
     ) as HTMLTextAreaElement;
 
     fireEvent.change(instanceSelect, { target: { value: "work" } });
     fireEvent.change(codesInput, { target: { value: "DEV, OPS" } });
+    fireEvent.change(templateTextarea, { target: { value: "{{url}}\n{{summary}}" } });
     fireEvent.change(promptTextarea, { target: { value: "Unsaved local prompt" } });
 
     expect(instanceSelect.value).toBe("work");
     expect(codesInput.value).toBe("DEV, OPS");
+    expect(templateTextarea.value).toBe("{{url}}\n{{summary}}");
     expect(promptTextarea.value).toBe("Unsaved local prompt");
 
     await settingsSlot.behavior.experimental_invalidateRpc(["state"]);
@@ -448,6 +458,7 @@ describe("bb-plugin-youtrack frontend app registration", () => {
     expect(stateCalls).toBe(2);
     expect(instanceSelect.value).toBe("work");
     expect(codesInput.value).toBe("DEV, OPS");
+    expect(templateTextarea.value).toBe("{{url}}\n{{summary}}");
     expect(promptTextarea.value).toBe("Unsaved local prompt");
 
     settingsSlot.lifecycle.unmount();
