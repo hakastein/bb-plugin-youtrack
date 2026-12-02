@@ -235,20 +235,6 @@ export const rpcContract = defineRpcContract({
     }),
   },
 
-  thread_issue_detach: {
-    input: z
-      .object({
-        threadId: z.string().min(1),
-        instanceId: z.string().min(1),
-        issueId: z.string().min(1),
-      })
-      .strict(),
-    output: z.object({
-      removed: z.boolean(),
-      issues: z.array(threadIssueLinkSchema),
-    }),
-  },
-
   thread_issue_set_primary: {
     input: z
       .object({

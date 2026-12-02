@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import type { ExperimentalThreadActionTabProps } from "@get-bb/plugin-sdk/app";
+import { LinkedIssueMenu } from "@/components/thread/linked-issue-menu";
 import { IssueDetailView } from "@/components/issue-detail-view";
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
@@ -54,6 +55,10 @@ export function ThreadYouTrackTab({
     selected ??
     (issues[0] ? { instanceId: issues[0].instanceId, issueId: issues[0].issueId } : null);
 
+  const activeLink = issues.find(
+    (item) => item.instanceId === active?.instanceId && item.issueId === active?.issueId,
+  );
+
   if (!active) {
     return (
       <div className="space-y-3 p-4 text-xs text-muted-foreground">
@@ -73,28 +78,15 @@ export function ThreadYouTrackTab({
 
   return (
     <div className="flex h-full flex-col overflow-hidden">
-      {issues.length > 1 && (
-        <div className="flex flex-wrap items-center gap-1 border-b border-border px-3 py-1.5">
-          {issues.map((item) => {
-            const isSelected =
-              item.instanceId === active.instanceId && item.issueId === active.issueId;
-            return (
-              <button
-                key={`${item.instanceId}:${item.issueId}`}
-                type="button"
-                onClick={() =>
-                  setSelected({ instanceId: item.instanceId, issueId: item.issueId })
-                }
-                className={`rounded px-2 py-0.5 font-mono text-[11px] ${
-                  isSelected
-                    ? "bg-foreground text-background font-semibold"
-                    : "bg-muted text-muted-foreground hover:text-foreground"
-                }`}
-              >
-                {item.issueId}
-              </button>
-            );
-          })}
+      {(issues.length > 1 || (issues.length > 0 && !activeLink)) && (
+        <div className="flex items-center border-b border-border px-3 py-1.5 text-xs">
+          <LinkedIssueMenu
+            issues={issues}
+            current={activeLink ?? active}
+            onSelect={(item) =>
+              setSelected({ instanceId: item.instanceId, issueId: item.issueId })
+            }
+          />
         </div>
       )}
       <div className="flex-1 overflow-y-auto">

@@ -9,7 +9,6 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog";
-import { Icon } from "@/components/ui/icon";
 import { Input } from "@/components/ui/input";
 import { useI18n } from "@/lib/i18n";
 import { usePluginStateQuery } from "@/lib/queries";
@@ -125,22 +124,6 @@ export function ThreadLinkDialog({
     }
   }
 
-  async function handleDetach(instanceId: string, issueId: string) {
-    setBusy(true);
-    try {
-      await rpc.call("thread_issue_detach", {
-        threadId,
-        instanceId,
-        issueId,
-      });
-      onChanged();
-    } catch (cause) {
-      toast.error(formatError(cause));
-    } finally {
-      setBusy(false);
-    }
-  }
-
   const instances = pluginState?.instances ?? [];
 
   return (
@@ -208,16 +191,6 @@ export function ThreadLinkDialog({
                           {t("thread.makePrimary")}
                         </Button>
                       )}
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="sm"
-                        aria-label={t("thread.detachAriaLabel", { id: item.issueId })}
-                        disabled={busy}
-                        onClick={() => void handleDetach(item.instanceId, item.issueId)}
-                      >
-                        <Icon name="X" className="h-3.5 w-3.5" />
-                      </Button>
                     </div>
                   </li>
                 ))}
