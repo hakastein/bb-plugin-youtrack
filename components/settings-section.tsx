@@ -1,5 +1,11 @@
 import { useCallback, useEffect, useState } from "react";
-import { useRealtime, useRpc } from "@get-bb/plugin-sdk/app";
+import {
+  experimental_ProviderModelPicker as ProviderModelPicker,
+  experimental_useProviders,
+  useRealtime,
+  useRpc,
+  type ExperimentalProviderModelPickerValue,
+} from "@get-bb/plugin-sdk/app";
 import { toast } from "sonner";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -19,6 +25,7 @@ function formatError(cause: unknown): string {
 
 export function YouTrackSettingsSection() {
   const rpc = useRpc<typeof rpcContract>();
+  const providersState = experimental_useProviders();
 
   const [state, setState] = useState<PluginState | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -33,6 +40,12 @@ export function YouTrackSettingsSection() {
 
   const [bulkInstanceId, setBulkInstanceId] = useState("");
 
+  const [summaryEnabled, setSummaryEnabled] = useState(false);
+  const [summaryProviderId, setSummaryProviderId] = useState<string | null>(null);
+  const [summaryModel, setSummaryModel] = useState<string | null>(null);
+  const [summaryReasoningLevel, setSummaryReasoningLevel] = useState("low");
+  const [summaryPrompt, setSummaryPrompt] = useState("");
+
   const [mappingDrafts, setMappingDrafts] = useState<
     Record<string, { instanceId: string; codes: string }>
   >({});
@@ -42,6 +55,11 @@ export function YouTrackSettingsSection() {
       const next = await rpc.call("state_get", null);
       setState(next);
       setError(null);
+      setSummaryEnabled(next.summarySettings.enabled);
+      setSummaryProviderId(next.summarySettings.providerId);
+      setSummaryModel(next.summarySettings.model);
+      setSummaryReasoningLevel(next.summarySettings.reasoningLevel || "low");
+      setSummaryPrompt(next.summarySettings.prompt ?? "");
       setBulkInstanceId((current) => {
         if (current && next.instances.some((inst) => inst.id === current)) {
           return current;
@@ -204,6 +222,41 @@ export function YouTrackSettingsSection() {
       toast.success(
         `Привязано ${res.assigned.length} BB-проектов к «${instName}» (пропущено: ${res.skipped.length})`,
       );
+      await refetch();
+    } catch (cause) {
+      toast.error(formatError(cause));
+    } finally {
+      setBusyKey(null);
+    }
+  }
+
+  function handlePickerChange(next: ExperimentalProviderModelPickerValue) {
+    const wasUnconfigured = !summaryProviderId || !summaryModel;
+    setSummaryProviderId(next.providerId);
+    setSummaryModel(next.model);
+    setSummaryReasoningLevel(next.reasoningLevel || "low");
+    if (wasUnconfigured && next.providerId && next.model) {
+      setSummaryEnabled(true);
+    }
+  }
+
+  async function handleSaveSummarySettings(event: React.FormEvent) {
+    event.preventDefault();
+    setBusyKey("summary-settings");
+    try {
+      const res = await rpc.call("summary_settings_set", {
+        enabled: summaryEnabled,
+        providerId: summaryProviderId,
+        model: summaryModel,
+        reasoningLevel: summaryReasoningLevel || "low",
+        prompt: summaryPrompt.trim() ? summaryPrompt.trim() : null,
+      });
+      setSummaryEnabled(res.settings.enabled);
+      setSummaryProviderId(res.settings.providerId);
+      setSummaryModel(res.settings.model);
+      setSummaryReasoningLevel(res.settings.reasoningLevel);
+      setSummaryPrompt(res.settings.prompt ?? "");
+      toast.success("Настройки AI-саммари сохранены");
       await refetch();
     } catch (cause) {
       toast.error(formatError(cause));
@@ -522,6 +575,92 @@ export function YouTrackSettingsSection() {
               })}
             </ul>
           )}
+        </CardContent>
+      </Card>
+
+      <Card>
+        <CardHeader>
+          <CardTitle className="text-sm font-medium">AI-саммари задач</CardTitle>
+          <CardDescription>
+            Краткое описание задачи в 2–3 предложения на базе заголовка, описания и последних
+            комментариев. Результат кэшируется в SQLite и автоматически обновляется при изменении
+            задачи или промпта.
+          </CardDescription>
+        </CardHeader>
+        <CardContent>
+          <form onSubmit={(event) => void handleSaveSummarySettings(event)} className="space-y-4">
+            <label className="flex items-center gap-2 text-xs">
+              <Checkbox
+                checked={summaryEnabled}
+                onCheckedChange={(checked) => setSummaryEnabled(checked === true)}
+              />
+              <span>Включить автоматическое AI-саммари задач</span>
+            </label>
+
+            <div className="space-y-1.5">
+              <div className="text-xs text-muted-foreground">Провайдер и модель</div>
+              {providersState.status === "ready" && providersState.providers.length === 0 ? (
+                <p className="text-xs text-muted-foreground">
+                  Нет подключённых AI-провайдеров в BB.
+                </p>
+              ) : (
+                <div className="flex flex-wrap items-center gap-2">
+                  <ProviderModelPicker
+                    value={{
+                      providerId:
+                        summaryProviderId ?? providersState.providers[0]?.id ?? "codex",
+                      model: summaryModel ?? "",
+                      reasoningLevel: summaryReasoningLevel || "low",
+                    }}
+                    onChange={handlePickerChange}
+                    disabled={busyKey !== null}
+                  />
+                  {summaryProviderId && summaryModel ? (
+                    <span className="font-mono text-[11px] text-muted-foreground">
+                      {summaryProviderId} / {summaryModel} ({summaryReasoningLevel || "low"})
+                    </span>
+                  ) : (
+                    <span className="text-[11px] text-muted-foreground">
+                      Модель не выбрана
+                    </span>
+                  )}
+                </div>
+              )}
+            </div>
+
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-xs text-muted-foreground">
+                  Промпт генерации (оставьте пустым для встроенного)
+                </label>
+                {summaryPrompt.trim().length > 0 && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    disabled={busyKey !== null}
+                    onClick={() => setSummaryPrompt("")}
+                  >
+                    Сбросить на встроенный
+                  </Button>
+                )}
+              </div>
+              <textarea
+                aria-label="Промпт генерации AI-саммари"
+                rows={4}
+                value={summaryPrompt}
+                onChange={(e) => setSummaryPrompt(e.target.value)}
+                placeholder={state.summarySettings.defaultPrompt}
+                className="w-full rounded-md border border-input bg-background px-3 py-2 text-xs leading-relaxed placeholder:text-muted-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              />
+            </div>
+
+            <div className="flex items-center justify-end">
+              <Button type="submit" size="sm" disabled={busyKey !== null}>
+                Сохранить настройки саммари
+              </Button>
+            </div>
+          </form>
         </CardContent>
       </Card>
     </div>

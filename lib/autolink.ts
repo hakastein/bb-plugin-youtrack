@@ -15,6 +15,11 @@ type ScopeListener = (scope: ActiveAutolinkScope | null) => void;
 
 const SKIP_SELECTOR = [
   "a",
+  "aside",
+  "nav",
+  "[role='navigation']",
+  "[data-sidebar]",
+  "[data-slot='sidebar']",
   "code",
   "pre",
   "textarea",
@@ -160,6 +165,19 @@ function shouldSkipElement(el: Element | null): boolean {
   return el.closest(SKIP_SELECTOR) !== null;
 }
 
+function resolveScanRoots(root: HTMLElement): HTMLElement[] {
+  const mains = Array.from(root.querySelectorAll<HTMLElement>("main, [role='main']")).filter(
+    (el) => !shouldSkipElement(el),
+  );
+  if (mains.length === 0) {
+    return [root];
+  }
+  // Drop nested main containers so each subtree is walked once.
+  return mains.filter(
+    (candidate) => !mains.some((other) => other !== candidate && other.contains(candidate)),
+  );
+}
+
 export function unwrapAutolinks(root: ParentNode): void {
   const spans = root.querySelectorAll<HTMLElement>("[data-bb-youtrack-link]");
   const parents = new Set<Node>();
@@ -266,7 +284,12 @@ export function mountYouTrackAutolink(options: MountAutolinkOptions): () => void
   const doc = root.ownerDocument ?? document;
   const { signal } = options;
 
-  const previewCache = new Map<string, IssuePreview>();
+  root.style.setProperty(
+    "--bb-yt-icon-mask",
+    'url("/api/v1/plugins/youtrack/assets/icons/youtrack.svg")',
+  );
+
+  const previewCache = new Map<string, { preview: IssuePreview; expiresAt: number }>();
   let disposed = false;
   let rafId: number | null = null;
   let hoverTimer: ReturnType<typeof setTimeout> | null = null;
@@ -321,6 +344,13 @@ export function mountYouTrackAutolink(options: MountAutolinkOptions): () => void
           : "Click to open in panel · Cmd/Ctrl+Click for YouTrack";
     tooltipEl.appendChild(metaLine);
 
+    if (preview?.aiSummary) {
+      const summaryEl = doc.createElement("div");
+      summaryEl.className = "bb-yt-tooltip-summary";
+      summaryEl.textContent = preview.aiSummary;
+      tooltipEl.appendChild(summaryEl);
+    }
+
     const rect = target.getBoundingClientRect();
     const top = Math.max(8, rect.bottom + 6);
     const left = Math.max(8, Math.min(rect.left, (window.innerWidth || 1024) - 360));
@@ -346,7 +376,9 @@ export function mountYouTrackAutolink(options: MountAutolinkOptions): () => void
 
     const regex = buildIssueCodeRegex(scope.projectShortNames);
     if (!regex) return;
-    linkifySubtree(root, scope, regex);
+    for (const scanRoot of resolveScanRoots(root)) {
+      linkifySubtree(scanRoot, scope, regex);
+    }
   }
 
   function scheduleRescan(): void {
@@ -418,18 +450,19 @@ export function mountYouTrackAutolink(options: MountAutolinkOptions): () => void
     activeHoverTarget = target;
     const cacheKey = `${instanceId}::${issueId}`;
     const cached = previewCache.get(cacheKey);
-    if (cached) {
-      renderTooltip(target, cached, issueId);
+    if (cached && cached.expiresAt > Date.now()) {
+      renderTooltip(target, cached.preview, issueId);
       return;
     }
 
-    renderTooltip(target, null, issueId);
+    renderTooltip(target, cached?.preview ?? null, issueId);
     if (hoverTimer !== null) clearTimeout(hoverTimer);
     hoverTimer = setTimeout(() => {
       hoverTimer = null;
       void bridge.fetchPreview(instanceId, issueId).then((preview) => {
         if (!preview || disposed) return;
-        previewCache.set(cacheKey, preview);
+        const ttlMs = !preview.aiSummary && preview.summaryEnabled ? 4_000 : 60_000;
+        previewCache.set(cacheKey, { preview, expiresAt: Date.now() + ttlMs });
         if (activeHoverTarget === target) {
           renderTooltip(target, preview, issueId);
         }
@@ -479,6 +512,7 @@ export function mountYouTrackAutolink(options: MountAutolinkOptions): () => void
     root.removeEventListener("focusin", onPointerOver);
     root.removeEventListener("mouseout", onPointerOut);
     root.removeEventListener("focusout", onPointerOut);
+    root.style.removeProperty("--bb-yt-icon-mask");
     unwrapAutolinks(root);
     previewCache.clear();
   };

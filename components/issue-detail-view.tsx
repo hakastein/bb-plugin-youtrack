@@ -10,7 +10,12 @@ import {
 import { Button } from "@/components/ui/button";
 import { Icon } from "@/components/ui/icon";
 import { StartThreadDialog } from "@/components/start-thread-dialog";
-import { STATE_CHANGED_CHANNEL, type IssueGetResult, type rpcContract } from "@/lib/rpc-contract";
+import {
+  STATE_CHANGED_CHANNEL,
+  type IssueGetResult,
+  type IssueSummaryResult,
+  type rpcContract,
+} from "@/lib/rpc-contract";
 
 interface IssueDetailViewProps {
   instanceId: string;
@@ -45,6 +50,9 @@ export function IssueDetailView({
   const [error, setError] = useState<string | null>(null);
   const [startDialogOpen, setStartDialogOpen] = useState(false);
 
+  const [summaryState, setSummaryState] = useState<IssueSummaryResult | null>(null);
+  const [summaryLoading, setSummaryLoading] = useState(false);
+
   const load = useCallback(
     async (refresh = false) => {
       if (refresh) {
@@ -70,12 +78,65 @@ export function IssueDetailView({
     [instanceId, issueId, rpc],
   );
 
+  const loadSummary = useCallback(
+    async (options?: { refresh?: boolean; generate?: boolean }) => {
+      const shouldGenerate = options?.generate ?? false;
+      const shouldRefresh = options?.refresh ?? false;
+      if (shouldGenerate || shouldRefresh) {
+        setSummaryLoading(true);
+      }
+      try {
+        const result = await rpc.call("issue_summary_get", {
+          instanceId,
+          issueId,
+          refresh: shouldRefresh,
+          generate: shouldGenerate || shouldRefresh,
+        });
+        setSummaryState(result);
+        return result;
+      } catch (cause) {
+        setSummaryState((prev) => ({
+          summary: prev?.summary ?? null,
+          cached: prev?.cached ?? false,
+          stale: prev?.stale ?? false,
+          enabled: prev?.enabled ?? false,
+          configured: prev?.configured ?? false,
+          generatedAt: prev?.generatedAt ?? null,
+          providerId: prev?.providerId ?? null,
+          model: prev?.model ?? null,
+          error: cause instanceof Error ? cause.message : String(cause),
+        }));
+        return null;
+      } finally {
+        if (shouldGenerate || shouldRefresh) {
+          setSummaryLoading(false);
+        }
+      }
+    },
+    [instanceId, issueId, rpc],
+  );
+
   useEffect(() => {
     void load(false);
   }, [load]);
 
+  useEffect(() => {
+    let cancelled = false;
+    setSummaryState(null);
+    void loadSummary({ generate: false }).then((res) => {
+      if (cancelled || !res) return;
+      if (res.enabled && res.configured && (!res.summary || res.stale)) {
+        void loadSummary({ generate: true });
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [loadSummary]);
+
   useRealtime(STATE_CHANGED_CHANNEL, () => {
     void load(false);
+    void loadSummary({ generate: false });
   });
 
   if (loading && !data) {
@@ -178,6 +239,52 @@ export function IssueDetailView({
       <h1 className={compact ? "text-base font-semibold leading-snug" : "text-lg font-semibold leading-snug"}>
         {issue.summary}
       </h1>
+
+      {(summaryState?.configured || summaryState?.summary || summaryLoading) && (
+        <section className="rounded-lg border border-border bg-muted/30 p-3 space-y-1.5">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
+              <Icon name="Sparkles" className="h-3.5 w-3.5 text-primary" />
+              <span>Краткое саммари</span>
+              {summaryState?.stale && !summaryLoading && (
+                <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground">
+                  устарело
+                </span>
+              )}
+            </div>
+            {summaryState?.configured && (
+              <Button
+                type="button"
+                variant="ghost"
+                size="sm"
+                disabled={summaryLoading}
+                onClick={() => void loadSummary({ refresh: true, generate: true })}
+              >
+                <Icon name="RefreshCw" className={`h-3 w-3 ${summaryLoading ? "animate-spin" : ""}`} />
+                {summaryLoading
+                  ? "Генерация…"
+                  : summaryState.summary
+                    ? "Обновить"
+                    : "Сгенерировать"}
+              </Button>
+            )}
+          </div>
+          {summaryState?.summary ? (
+            <p className="text-xs leading-relaxed text-foreground/90">{summaryState.summary}</p>
+          ) : summaryLoading ? (
+            <p className="text-xs text-muted-foreground">Генерируется краткое саммари…</p>
+          ) : summaryState?.error ? (
+            <p className="text-xs text-destructive">{summaryState.error}</p>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              Саммари ещё не сгенерировано. Нажмите «Сгенерировать».
+            </p>
+          )}
+          {summaryState?.summary && summaryState.error && (
+            <p className="text-[11px] text-destructive">{summaryState.error}</p>
+          )}
+        </section>
+      )}
 
       {issue.customFields.length > 0 && (
         <div className="grid grid-cols-2 gap-2 rounded-lg border border-border bg-card p-3 sm:grid-cols-3">

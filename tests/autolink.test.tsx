@@ -33,6 +33,8 @@ describe("YouTrack DOM autolinkifier", () => {
       assignee: "Alex",
       resolved: false,
       url: "https://yt.macrodigital.ru/issue/DEV-123",
+      aiSummary: "Краткое саммари по сборке.",
+      summaryEnabled: true,
     }));
 
     bridge.registerPanelOpener("thr_1", openedInPanel);
@@ -91,6 +93,9 @@ describe("YouTrack DOM autolinkifier", () => {
     expect(document.querySelector("[data-bb-youtrack-tooltip]")?.textContent).toContain(
       "DEV-123: Fix build",
     );
+    expect(document.querySelector("[data-bb-youtrack-tooltip]")?.textContent).toContain(
+      "Краткое саммари по сборке.",
+    );
 
     // Switching to an unbound thread unwraps all spans
     bridge.setActiveScope(null);
@@ -111,6 +116,69 @@ describe("YouTrack DOM autolinkifier", () => {
     dispose();
     expect(container.querySelectorAll("[data-bb-youtrack-link]")).toHaveLength(0);
     expect(document.querySelector("[data-bb-youtrack-tooltip]")).toBeNull();
+  });
+
+  it("skips sidebar/navigation regions and scopes scanning to <main> when present", () => {
+    const bridge = new AutolinkBridge();
+    bridge.setActiveScope({
+      threadId: "thr_1",
+      instanceId: "work",
+      baseUrl: "https://yt.macrodigital.ru",
+      projectShortNames: ["DEV"],
+    });
+
+    const container = document.createElement("div");
+    container.innerHTML = `
+      <aside><div class="thread-title">DEV-101 in aside</div></aside>
+      <nav><span>DEV-102 in nav</span></nav>
+      <div role="navigation"><span>DEV-103 in role=navigation</span></div>
+      <div data-sidebar="true"><span>DEV-104 in data-sidebar</span></div>
+      <div data-slot="sidebar"><span>DEV-105 in data-slot=sidebar</span></div>
+      <div class="outside-main">DEV-106 outside main</div>
+      <main>
+        <p id="in-main">Mention DEV-200 inside main.</p>
+        <nav><span>DEV-201 in nested nav</span></nav>
+      </main>
+    `;
+    document.body.appendChild(container);
+
+    const controller = new AbortController();
+    const dispose = mountYouTrackAutolink({
+      bridge,
+      root: container,
+      signal: controller.signal,
+    });
+
+    const links = Array.from(container.querySelectorAll<HTMLElement>("[data-bb-youtrack-link]"));
+    expect(links.map((el) => el.textContent)).toEqual(["DEV-200"]);
+    expect(container.querySelector("aside [data-bb-youtrack-link]")).toBeNull();
+    expect(container.querySelector("nav [data-bb-youtrack-link]")).toBeNull();
+    expect(container.querySelector("[role='navigation'] [data-bb-youtrack-link]")).toBeNull();
+    expect(container.querySelector("[data-sidebar] [data-bb-youtrack-link]")).toBeNull();
+    expect(container.querySelector("[data-slot='sidebar'] [data-bb-youtrack-link]")).toBeNull();
+    expect(container.querySelector(".outside-main [data-bb-youtrack-link]")).toBeNull();
+
+    dispose();
+
+    // Also verify fallback mode (no <main>) still skips <aside> and <nav>
+    const noMain = document.createElement("div");
+    noMain.innerHTML = `
+      <aside>DEV-301</aside>
+      <nav>DEV-302</nav>
+      <p>DEV-303</p>
+    `;
+    document.body.appendChild(noMain);
+    const disposeFallback = mountYouTrackAutolink({
+      bridge,
+      root: noMain,
+      signal: new AbortController().signal,
+    });
+    expect(
+      Array.from(noMain.querySelectorAll<HTMLElement>("[data-bb-youtrack-link]")).map(
+        (el) => el.textContent,
+      ),
+    ).toEqual(["DEV-303"]);
+    disposeFallback();
   });
 
   it("builds strict regex returning null for empty project code lists", () => {
@@ -170,6 +238,14 @@ describe("bb-plugin-youtrack frontend app registration", () => {
                 createdAt: 1000,
               },
             ],
+            summarySettings: {
+              enabled: true,
+              providerId: "codex",
+              model: "gpt-6.2-sol",
+              reasoningLevel: "low",
+              prompt: null,
+              defaultPrompt: "Default prompt",
+            },
           }),
           issues_search: (input: unknown) => {
             const { query } = input as { query: string };
@@ -190,6 +266,7 @@ describe("bb-plugin-youtrack frontend app registration", () => {
                   updatedAt: 2000,
                   createdAt: 1000,
                   url: "https://yt.macrodigital.ru/issue/DEV-123",
+                  aiSummary: "Кэшированное саммари списка задач.",
                 },
               ],
               errors: [],
@@ -201,6 +278,7 @@ describe("bb-plugin-youtrack frontend app registration", () => {
 
     expect(await navSlot.findByText("DEV-123")).toBeTruthy();
     expect(await navSlot.findByText("Build YouTrack plugin")).toBeTruthy();
+    expect(await navSlot.findByText("Кэшированное саммари списка задач.")).toBeTruthy();
     expect(await navSlot.findByText("Мои баги")).toBeTruthy();
     expect(searchQueries[0]).toBe("Assignee: me #Unresolved");
     navSlot.lifecycle.unmount();
@@ -227,12 +305,15 @@ describe("bb-plugin-youtrack frontend app registration", () => {
             assignee: "Hakastein",
             resolved: false,
             url: "https://yt.macrodigital.ru/issue/DEV-123",
+            aiSummary: "Саммари в карточке директивы.",
+            summaryEnabled: true,
           }),
         },
       },
     );
 
     expect(await directiveSlot.findByText("Build YouTrack plugin")).toBeTruthy();
+    expect(await directiveSlot.findByText("Саммари в карточке директивы.")).toBeTruthy();
     directiveSlot.lifecycle.unmount();
   });
 });

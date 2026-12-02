@@ -6,6 +6,7 @@ import {
   projectMappingSchema,
   resolvedThreadScopeSchema,
   savedFilterSchema,
+  summarySettingsSchema,
   threadBindingSchema,
   threadIssueLinkSchema,
   youTrackInstanceViewSchema,
@@ -27,8 +28,23 @@ export const issuePreviewSchema = z.object({
   assignee: z.string().nullable(),
   resolved: z.boolean().nullable(),
   url: z.string(),
+  aiSummary: z.string().nullable().optional(),
+  summaryEnabled: z.boolean().optional(),
 });
 export type IssuePreview = z.infer<typeof issuePreviewSchema>;
+
+export const issueSummaryResultSchema = z.object({
+  summary: z.string().nullable(),
+  cached: z.boolean(),
+  stale: z.boolean(),
+  enabled: z.boolean(),
+  configured: z.boolean(),
+  generatedAt: z.number().nullable(),
+  providerId: z.string().nullable(),
+  model: z.string().nullable(),
+  error: z.string().nullable(),
+});
+export type IssueSummaryResult = z.infer<typeof issueSummaryResultSchema>;
 
 export const rpcContract = defineRpcContract({
   state_get: {
@@ -38,8 +54,43 @@ export const rpcContract = defineRpcContract({
       projects: z.array(bbProjectSummarySchema),
       mappings: z.array(projectMappingSchema),
       savedFilters: z.array(savedFilterSchema),
+      summarySettings: summarySettingsSchema,
     }),
     tags: () => ["state"],
+  },
+
+  summary_settings_get: {
+    input: z.null(),
+    output: summarySettingsSchema,
+    tags: () => ["state", "summary-settings"],
+  },
+
+  summary_settings_set: {
+    input: z
+      .object({
+        enabled: z.boolean().optional(),
+        providerId: z.string().min(1).nullable().optional(),
+        model: z.string().min(1).nullable().optional(),
+        reasoningLevel: z.string().min(1).optional(),
+        prompt: z.string().nullable().optional(),
+      })
+      .strict(),
+    output: z.object({
+      settings: summarySettingsSchema,
+    }),
+  },
+
+  issue_summary_get: {
+    input: z
+      .object({
+        instanceId: z.string().min(1),
+        issueId: z.string().min(1),
+        refresh: z.boolean().optional(),
+        generate: z.boolean().optional(),
+      })
+      .strict(),
+    output: issueSummaryResultSchema,
+    tags: ({ instanceId, issueId }) => [`summary:${instanceId}:${issueId}`],
   },
 
   instance_save: {

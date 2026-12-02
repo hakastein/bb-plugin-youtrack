@@ -70,6 +70,7 @@ export const youTrackIssueSummarySchema = z.object({
   updatedAt: z.number().nullable(),
   createdAt: z.number().nullable(),
   url: z.string(),
+  aiSummary: z.string().nullable().optional(),
 });
 export type YouTrackIssueSummary = z.infer<typeof youTrackIssueSummarySchema>;
 
@@ -166,3 +167,25 @@ export const savedFilterSchema = z.object({
   createdAt: z.number(),
 });
 export type SavedFilter = z.infer<typeof savedFilterSchema>;
+
+export const summarySettingsSchema = z.object({
+  enabled: z.boolean(),
+  providerId: z.string().nullable(),
+  model: z.string().nullable(),
+  reasoningLevel: z.string(),
+  prompt: z.string().nullable(),
+  defaultPrompt: z.string(),
+});
+export type SummarySettings = z.infer<typeof summarySettingsSchema>;
+
+export const issueAiSummarySchema = z.object({
+  instanceId: z.string(),
+  issueId: z.string(),
+  issueUpdatedAt: z.number().nullable(),
+  providerId: z.string(),
+  model: z.string(),
+  promptHash: z.string(),
+  summary: z.string(),
+  generatedAt: z.number(),
+});
+export type IssueAiSummary = z.infer<typeof issueAiSummarySchema>;

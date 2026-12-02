@@ -400,6 +400,11 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
                             {issue.summary}
                           </span>
                         </div>
+                        {issue.aiSummary && (
+                          <p className="line-clamp-2 text-xs text-muted-foreground">
+                            {issue.aiSummary}
+                          </p>
+                        )}
                         <div className="flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
                           <span>{issue.instanceName}</span>
                           {issue.type && <span>· {issue.type}</span>}
@@ -448,6 +453,11 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
                           <p className="line-clamp-2 text-xs font-medium leading-snug">
                             {issue.summary}
                           </p>
+                          {issue.aiSummary && (
+                            <p className="line-clamp-2 text-[11px] leading-snug text-muted-foreground">
+                              {issue.aiSummary}
+                            </p>
+                          )}
                           <div className="flex flex-wrap items-center gap-1.5 text-[10px] text-muted-foreground">
                             {issue.type && <span>{issue.type}</span>}
                             {issue.assignee && <span>· {issue.assignee}</span>}

@@ -680,48 +680,70 @@ export function YouTrackDirectiveCard({
   const [resolvedInstanceId, setResolvedInstanceId] = useState<string | null>(
     explicitInstance,
   );
+  const [generatingSummary, setGeneratingSummary] = useState(false);
   const [failed, setFailed] = useState(false);
 
-  useEffect(() => {
+  const fetchCardPreview = useCallback(async () => {
     if (!/^[A-Za-z][A-Za-z0-9_]*-\d+$/.test(rawId)) {
       setFailed(true);
       return;
     }
 
-    let cancelled = false;
-    async function load() {
-      let targetInstance = explicitInstance;
-      if (!targetInstance) {
-        try {
-          const scopeRes = await rpc.call("thread_scope_get", {
-            threadId: message.threadId,
-            projectId: message.projectId,
-          });
-          targetInstance = scopeRes.scope?.instanceId ?? null;
-        } catch {
-          targetInstance = null;
-        }
-      }
-      if (!targetInstance || cancelled) {
-        if (!cancelled) setFailed(true);
-        return;
-      }
-      setResolvedInstanceId(targetInstance);
+    let targetInstance = explicitInstance;
+    if (!targetInstance) {
       try {
-        const res = await rpc.call("issue_preview", {
-          instanceId: targetInstance,
-          issueId: rawId,
+        const scopeRes = await rpc.call("thread_scope_get", {
+          threadId: message.threadId,
+          projectId: message.projectId,
         });
-        if (!cancelled) setPreview(res);
+        targetInstance = scopeRes.scope?.instanceId ?? null;
       } catch {
-        if (!cancelled) setFailed(true);
+        targetInstance = null;
       }
     }
-    void load();
-    return () => {
-      cancelled = true;
-    };
+    if (!targetInstance) {
+      setFailed(true);
+      return;
+    }
+    setResolvedInstanceId(targetInstance);
+    try {
+      const res = await rpc.call("issue_preview", {
+        instanceId: targetInstance,
+        issueId: rawId,
+      });
+      setPreview(res);
+    } catch {
+      setFailed(true);
+    }
   }, [explicitInstance, message.projectId, message.threadId, rawId, rpc]);
+
+  useEffect(() => {
+    void fetchCardPreview();
+  }, [fetchCardPreview]);
+
+  useRealtime(STATE_CHANGED_CHANNEL, () => {
+    void fetchCardPreview();
+  });
+
+  async function handleGenerateSummary() {
+    if (!resolvedInstanceId || generatingSummary) return;
+    setGeneratingSummary(true);
+    try {
+      const res = await rpc.call("issue_summary_get", {
+        instanceId: resolvedInstanceId,
+        issueId: rawId,
+        refresh: true,
+        generate: true,
+      });
+      if (res.summary) {
+        setPreview((prev) => (prev ? { ...prev, aiSummary: res.summary } : prev));
+      }
+    } catch {
+      // ignore transient errors in compact inline card
+    } finally {
+      setGeneratingSummary(false);
+    }
+  }
 
   if (failed || !rawId) {
     return <code className="text-xs">{source}</code>;
@@ -730,51 +752,71 @@ export function YouTrackDirectiveCard({
   return (
     <div
       data-bb-youtrack-ignore=""
-      className="my-1.5 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-card px-3 py-2 text-xs"
+      className="my-1.5 rounded-lg border border-border bg-card px-3 py-2 text-xs space-y-1.5"
     >
-      <button
-        type="button"
-        className="flex min-w-0 flex-1 items-center gap-2 text-left hover:underline"
-        onClick={() => {
-          if (!resolvedInstanceId) return;
-          const opened = panel.openTab({
-            tab: YOUTRACK_ISSUE_TAB,
-            params: { instanceId: resolvedInstanceId, issueId: rawId },
-            title: rawId,
-          });
-          if (!opened) {
-            navigate.toPluginPanel("youtrack", {
-              subPath: `issue/${resolvedInstanceId}/${rawId}`,
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <button
+          type="button"
+          className="flex min-w-0 flex-1 items-center gap-2 text-left hover:underline"
+          onClick={() => {
+            if (!resolvedInstanceId) return;
+            const opened = panel.openTab({
+              tab: YOUTRACK_ISSUE_TAB,
+              params: { instanceId: resolvedInstanceId, issueId: rawId },
+              title: rawId,
             });
-          }
-        }}
-      >
-        <Icon name="youtrack/youtrack" className="h-4 w-4 shrink-0 text-primary" />
-        <span className="shrink-0 font-mono font-semibold text-primary">{rawId}</span>
-        <span className="truncate font-medium">
-          {preview?.summary ?? (attributes.title || "Загрузка…")}
-        </span>
-      </button>
-
-      <div className="flex shrink-0 items-center gap-2">
-        {preview?.state && (
-          <span className="rounded-full bg-secondary px-2 py-0.5 text-[10px] font-medium">
-            {preview.state}
+            if (!opened) {
+              navigate.toPluginPanel("youtrack", {
+                subPath: `issue/${resolvedInstanceId}/${rawId}`,
+              });
+            }
+          }}
+        >
+          <Icon name="youtrack/youtrack" className="h-4 w-4 shrink-0 text-primary" />
+          <span className="shrink-0 font-mono font-semibold text-primary">{rawId}</span>
+          <span className="truncate font-medium">
+            {preview?.summary ?? (attributes.title || "Загрузка…")}
           </span>
-        )}
-        {preview?.assignee && (
-          <span className="text-[11px] text-muted-foreground">{preview.assignee}</span>
-        )}
-        {preview?.url && (
-          <UrlLink
-            href={preview.url}
-            className="inline-flex items-center text-muted-foreground hover:text-foreground"
-            aria-label={`Открыть ${rawId} в YouTrack`}
-          >
-            <Icon name="ExternalLink" className="h-3.5 w-3.5" />
-          </UrlLink>
-        )}
+        </button>
+
+        <div className="flex shrink-0 items-center gap-2">
+          {preview?.state && (
+            <span className="rounded-full bg-secondary px-2 py-0.5 text-[10px] font-medium">
+              {preview.state}
+            </span>
+          )}
+          {preview?.assignee && (
+            <span className="text-[11px] text-muted-foreground">{preview.assignee}</span>
+          )}
+          {preview?.url && (
+            <UrlLink
+              href={preview.url}
+              className="inline-flex items-center text-muted-foreground hover:text-foreground"
+              aria-label={`Открыть ${rawId} в YouTrack`}
+            >
+              <Icon name="ExternalLink" className="h-3.5 w-3.5" />
+            </UrlLink>
+          )}
+        </div>
       </div>
+
+      {preview?.aiSummary ? (
+        <p className="line-clamp-3 pl-6 text-[11px] leading-snug text-muted-foreground">
+          {preview.aiSummary}
+        </p>
+      ) : preview?.summaryEnabled ? (
+        <div className="pl-6">
+          <button
+            type="button"
+            disabled={generatingSummary}
+            onClick={() => void handleGenerateSummary()}
+            className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-60"
+          >
+            <Icon name="Sparkles" className="h-3 w-3" />
+            <span>{generatingSummary ? "Генерация саммари…" : "Саммари"}</span>
+          </button>
+        </div>
+      ) : null}
     </div>
   );
 }

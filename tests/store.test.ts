@@ -1,6 +1,11 @@
 import Database from "better-sqlite3";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { MIGRATIONS, YouTrackStore } from "../lib/store";
+import {
+  computePromptHash,
+  DEFAULT_SUMMARY_PROMPT,
+  isIssueSummaryCurrent,
+} from "../lib/summary";
 
 describe("YouTrackStore", () => {
   let db: Database.Database;
@@ -184,5 +189,69 @@ describe("YouTrackStore", () => {
 
     expect(store.deleteSavedFilter(globalFilter.id)).toBe(true);
     expect(store.listSavedFilters()).toEqual([]);
+  });
+
+  it("manages summary_settings and issue_summaries cache with freshness invalidation and cascade", () => {
+    store.upsertInstance({
+      id: "work",
+      name: "Work",
+      baseUrl: "https://yt.macrodigital.ru",
+      isDefault: true,
+    });
+
+    const defaults = store.getSummarySettings();
+    expect(defaults).toEqual({
+      enabled: false,
+      providerId: null,
+      model: null,
+      reasoningLevel: "low",
+      prompt: null,
+      defaultPrompt: DEFAULT_SUMMARY_PROMPT,
+    });
+
+    const configured = store.setSummarySettings({
+      enabled: true,
+      providerId: "codex",
+      model: "gpt-6.2-sol",
+      reasoningLevel: "low",
+      prompt: "Summarize in 2 sentences.",
+    });
+    expect(configured.enabled).toBe(true);
+    expect(configured.providerId).toBe("codex");
+    expect(configured.model).toBe("gpt-6.2-sol");
+    expect(configured.prompt).toBe("Summarize in 2 sentences.");
+
+    const promptHash = computePromptHash(configured.prompt);
+    const saved = store.upsertIssueSummaryCache({
+      instanceId: "work",
+      issueId: "DEV-42",
+      issueUpdatedAt: 2000,
+      providerId: "codex",
+      model: "gpt-6.2-sol",
+      promptHash,
+      summary: "Short summary of DEV-42.",
+      generatedAt: 5000,
+    });
+    expect(saved.summary).toBe("Short summary of DEV-42.");
+    expect(isIssueSummaryCurrent(saved, 2000, configured)).toBe(true);
+
+    // Changing issue updatedAt invalidates cache
+    expect(isIssueSummaryCurrent(saved, 3000, configured)).toBe(false);
+
+    // Changing prompt invalidates cache
+    const resetPrompt = store.setSummarySettings({ prompt: null });
+    expect(resetPrompt.prompt).toBeNull();
+    expect(isIssueSummaryCurrent(saved, 2000, resetPrompt)).toBe(false);
+
+    // Batch lookup works and cascades on instance delete
+    const batch = store.getIssueSummariesBatch([
+      { instanceId: "work", issueId: "DEV-42" },
+      { instanceId: "work", issueId: "DEV-999" },
+    ]);
+    expect(batch.get("work::DEV-42")?.summary).toBe("Short summary of DEV-42.");
+    expect(batch.has("work::DEV-999")).toBe(false);
+
+    store.deleteInstance("work");
+    expect(store.getIssueSummary("work", "DEV-42")).toBeNull();
   });
 });

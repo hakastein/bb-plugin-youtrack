@@ -1,8 +1,11 @@
 import { randomUUID } from "node:crypto";
 import type Database from "better-sqlite3";
+import { DEFAULT_SUMMARY_PROMPT, DEFAULT_SUMMARY_REASONING_LEVEL } from "./summary";
 import type {
+  IssueAiSummary,
   ProjectMapping,
   SavedFilter,
+  SummarySettings,
   ThreadBinding,
   ThreadIssueLink,
   YouTrackInstanceView,
@@ -86,6 +89,27 @@ export const MIGRATIONS: readonly string[] = [
     instance_id TEXT,
     created_at INTEGER NOT NULL,
     FOREIGN KEY (instance_id) REFERENCES instances(id) ON DELETE CASCADE
+  )`,
+  `CREATE TABLE IF NOT EXISTS issue_summaries (
+    instance_id TEXT NOT NULL,
+    issue_id TEXT NOT NULL,
+    issue_updated_at INTEGER,
+    provider_id TEXT NOT NULL,
+    model TEXT NOT NULL,
+    prompt_hash TEXT NOT NULL,
+    summary TEXT NOT NULL,
+    generated_at INTEGER NOT NULL,
+    PRIMARY KEY (instance_id, issue_id),
+    FOREIGN KEY (instance_id) REFERENCES instances(id) ON DELETE CASCADE
+  )`,
+  `CREATE TABLE IF NOT EXISTS summary_settings (
+    id INTEGER PRIMARY KEY CHECK (id = 1),
+    enabled INTEGER NOT NULL DEFAULT 0,
+    provider_id TEXT,
+    model TEXT,
+    reasoning_level TEXT NOT NULL DEFAULT 'low',
+    prompt TEXT,
+    updated_at INTEGER NOT NULL
   )`,
 ];
 
@@ -1011,6 +1035,210 @@ export class YouTrackStore {
 
   deleteSavedFilter(id: string): boolean {
     const res = this.db.prepare("DELETE FROM saved_filters WHERE id = ?").run(id);
+    return res.changes > 0;
+  }
+
+  // --- AI Summary settings & cache ---
+
+  getSummarySettings(): SummarySettings {
+    const row = this.db
+      .prepare(
+        `SELECT enabled, provider_id, model, reasoning_level, prompt
+         FROM summary_settings
+         WHERE id = 1`,
+      )
+      .get() as
+      | {
+          enabled: number;
+          provider_id: string | null;
+          model: string | null;
+          reasoning_level: string;
+          prompt: string | null;
+        }
+      | undefined;
+
+    if (!row) {
+      return {
+        enabled: false,
+        providerId: null,
+        model: null,
+        reasoningLevel: DEFAULT_SUMMARY_REASONING_LEVEL,
+        prompt: null,
+        defaultPrompt: DEFAULT_SUMMARY_PROMPT,
+      };
+    }
+
+    return {
+      enabled: row.enabled === 1,
+      providerId: row.provider_id,
+      model: row.model,
+      reasoningLevel: row.reasoning_level || DEFAULT_SUMMARY_REASONING_LEVEL,
+      prompt: row.prompt,
+      defaultPrompt: DEFAULT_SUMMARY_PROMPT,
+    };
+  }
+
+  setSummarySettings(
+    patch: {
+      enabled?: boolean;
+      providerId?: string | null;
+      model?: string | null;
+      reasoningLevel?: string;
+      prompt?: string | null;
+    },
+    now = Date.now(),
+  ): SummarySettings {
+    const current = this.getSummarySettings();
+    const nextProviderId =
+      patch.providerId !== undefined ? patch.providerId?.trim() || null : current.providerId;
+    const nextModel =
+      patch.model !== undefined ? patch.model?.trim() || null : current.model;
+    const nextReasoningLevel =
+      patch.reasoningLevel !== undefined
+        ? patch.reasoningLevel.trim() || DEFAULT_SUMMARY_REASONING_LEVEL
+        : current.reasoningLevel;
+    const nextPrompt =
+      patch.prompt !== undefined
+        ? patch.prompt && patch.prompt.trim().length > 0
+          ? patch.prompt.trim()
+          : null
+        : current.prompt;
+    const nextEnabled =
+      patch.enabled !== undefined
+        ? patch.enabled
+        : current.enabled;
+
+    this.db
+      .prepare(
+        `INSERT INTO summary_settings (id, enabled, provider_id, model, reasoning_level, prompt, updated_at)
+         VALUES (1, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(id) DO UPDATE SET
+           enabled = excluded.enabled,
+           provider_id = excluded.provider_id,
+           model = excluded.model,
+           reasoning_level = excluded.reasoning_level,
+           prompt = excluded.prompt,
+           updated_at = excluded.updated_at`,
+      )
+      .run(
+        nextEnabled ? 1 : 0,
+        nextProviderId,
+        nextModel,
+        nextReasoningLevel,
+        nextPrompt,
+        now,
+      );
+
+    return this.getSummarySettings();
+  }
+
+  getIssueSummary(instanceId: string, issueId: string): IssueAiSummary | null {
+    const row = this.db
+      .prepare(
+        `SELECT instance_id, issue_id, issue_updated_at, provider_id, model, prompt_hash, summary, generated_at
+         FROM issue_summaries
+         WHERE instance_id = ? AND issue_id = ?`,
+      )
+      .get(instanceId, issueId) as
+      | {
+          instance_id: string;
+          issue_id: string;
+          issue_updated_at: number | null;
+          provider_id: string;
+          model: string;
+          prompt_hash: string;
+          summary: string;
+          generated_at: number;
+        }
+      | undefined;
+    if (!row) return null;
+    return {
+      instanceId: row.instance_id,
+      issueId: row.issue_id,
+      issueUpdatedAt: row.issue_updated_at,
+      providerId: row.provider_id,
+      model: row.model,
+      promptHash: row.prompt_hash,
+      summary: row.summary,
+      generatedAt: row.generated_at,
+    };
+  }
+
+  getIssueSummariesBatch(
+    items: ReadonlyArray<{ instanceId: string; issueId: string }>,
+  ): Map<string, IssueAiSummary> {
+    const map = new Map<string, IssueAiSummary>();
+    if (items.length === 0) return map;
+
+    const stmt = this.db.prepare(
+      `SELECT instance_id, issue_id, issue_updated_at, provider_id, model, prompt_hash, summary, generated_at
+       FROM issue_summaries
+       WHERE instance_id = ? AND issue_id = ?`,
+    );
+
+    for (const item of items) {
+      const key = `${item.instanceId}::${item.issueId}`;
+      if (map.has(key)) continue;
+      const row = stmt.get(item.instanceId, item.issueId) as
+        | {
+            instance_id: string;
+            issue_id: string;
+            issue_updated_at: number | null;
+            provider_id: string;
+            model: string;
+            prompt_hash: string;
+            summary: string;
+            generated_at: number;
+          }
+        | undefined;
+      if (row) {
+        map.set(key, {
+          instanceId: row.instance_id,
+          issueId: row.issue_id,
+          issueUpdatedAt: row.issue_updated_at,
+          providerId: row.provider_id,
+          model: row.model,
+          promptHash: row.prompt_hash,
+          summary: row.summary,
+          generatedAt: row.generated_at,
+        });
+      }
+    }
+
+    return map;
+  }
+
+  upsertIssueSummaryCache(entry: IssueAiSummary): IssueAiSummary {
+    this.db
+      .prepare(
+        `INSERT INTO issue_summaries (
+           instance_id, issue_id, issue_updated_at, provider_id, model, prompt_hash, summary, generated_at
+         ) VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+         ON CONFLICT(instance_id, issue_id) DO UPDATE SET
+           issue_updated_at = excluded.issue_updated_at,
+           provider_id = excluded.provider_id,
+           model = excluded.model,
+           prompt_hash = excluded.prompt_hash,
+           summary = excluded.summary,
+           generated_at = excluded.generated_at`,
+      )
+      .run(
+        entry.instanceId,
+        entry.issueId,
+        entry.issueUpdatedAt,
+        entry.providerId,
+        entry.model,
+        entry.promptHash,
+        entry.summary,
+        entry.generatedAt,
+      );
+    return this.getIssueSummary(entry.instanceId, entry.issueId)!;
+  }
+
+  deleteIssueSummary(instanceId: string, issueId: string): boolean {
+    const res = this.db
+      .prepare("DELETE FROM issue_summaries WHERE instance_id = ? AND issue_id = ?")
+      .run(instanceId, issueId);
     return res.changes > 0;
   }
 

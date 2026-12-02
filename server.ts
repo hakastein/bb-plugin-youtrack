@@ -29,11 +29,20 @@ import {
   STATE_CHANGED_CHANNEL,
   type IssueGetResult,
   type IssuePreview,
+  type IssueSummaryResult,
   type PluginState,
 } from "./lib/rpc-contract";
 import { MIGRATIONS, YouTrackStore, type StoredInstanceRow } from "./lib/store";
+import {
+  buildIssueSummaryPrompt,
+  computePromptHash,
+  DEFAULT_SUMMARY_REASONING_LEVEL,
+  isIssueSummaryCurrent,
+  normalizeGeneratedSummary,
+} from "./lib/summary";
 import type {
   BbProjectSummary,
+  IssueAiSummary,
   LinkedThreadSummary,
   YouTrackInstanceView,
   YouTrackIssueDetail,
@@ -41,7 +50,7 @@ import type {
 } from "./lib/types";
 
 export { rpcContract, STATE_CHANGED_CHANNEL };
-export type { IssueGetResult, IssuePreview, PluginState };
+export type { IssueGetResult, IssuePreview, IssueSummaryResult, PluginState };
 
 const CACHE_TTL_MS = 5 * 60 * 1000;
 const MENTION_SEARCH_TIMEOUT_MS = 1600;
@@ -140,6 +149,7 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
     const store = new YouTrackStore(db);
 
     const enqueueSecretWrite = createSerialQueue();
+    const inFlightSummaries = new Map<string, Promise<IssueAiSummary>>();
     let disposed = false;
 
     async function readTokenMap(): Promise<Record<string, string>> {
@@ -212,7 +222,8 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
       const instances = store.listInstanceViews((id) => Boolean(tokens[id]));
       const mappings = store.listProjectMappings();
       const savedFilters = store.listSavedFilters();
-      return { instances, projects, mappings, savedFilters };
+      const summarySettings = store.getSummarySettings();
+      return { instances, projects, mappings, savedFilters, summarySettings };
     }
 
     async function bulkAssignProjectMappings(args: {
@@ -326,6 +337,117 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
           }
         })
         .catch(() => undefined);
+    }
+
+    function readCurrentCachedSummary(
+      instanceId: string,
+      issueId: string,
+      issueUpdatedAt: number | null,
+    ): { cached: IssueAiSummary | null; fresh: boolean } {
+      const settings = store.getSummarySettings();
+      const cached = store.getIssueSummary(instanceId, issueId);
+      if (!cached) return { cached: null, fresh: false };
+      return {
+        cached,
+        fresh: isIssueSummaryCurrent(cached, issueUpdatedAt, settings),
+      };
+    }
+
+    async function runIssueSummaryGeneration(
+      instanceId: string,
+      issueId: string,
+      detail: YouTrackIssueDetail,
+    ): Promise<IssueAiSummary> {
+      const settings = store.getSummarySettings();
+      const providerId = settings.providerId;
+      const model = settings.model;
+      if (!providerId || !model) {
+        throw new Error("AI summary provider and model are not configured.");
+      }
+
+      const key = `${instanceId}::${issueId}`;
+      const existingInFlight = inFlightSummaries.get(key);
+      if (existingInFlight) {
+        return existingInFlight;
+      }
+
+      const run = (async (): Promise<IssueAiSummary> => {
+        const prompt = buildIssueSummaryPrompt(detail, settings.prompt);
+        const promptHash = computePromptHash(settings.prompt);
+        const worker = await bb.sdk.threads.spawn({
+          projectId: "proj_personal",
+          environment: { type: "project-default" },
+          visibility: "hidden",
+          title: `YouTrack summary: ${detail.id}`,
+          providerId,
+          model,
+          reasoningLevel: settings.reasoningLevel || DEFAULT_SUMMARY_REASONING_LEVEL,
+          prompt,
+        });
+
+        try {
+          await bb.sdk.threads.wait({
+            threadId: worker.id,
+            status: "idle",
+            timeoutMs: 90_000,
+          });
+          const result = await bb.sdk.threads.output({ threadId: worker.id });
+          const text = normalizeGeneratedSummary(result.output);
+          if (!text) {
+            throw new Error("AI provider returned an empty summary.");
+          }
+          const saved = store.upsertIssueSummaryCache({
+            instanceId,
+            issueId: detail.id,
+            issueUpdatedAt: detail.updatedAt,
+            providerId,
+            model,
+            promptHash,
+            summary: text,
+            generatedAt: Date.now(),
+          });
+          notifyChange("issue-summary-generated", [
+            `issue:${instanceId}:${detail.id}`,
+            `summary:${instanceId}:${detail.id}`,
+          ]);
+          return saved;
+        } finally {
+          await bb.sdk.threads.stop({ threadId: worker.id }).catch(() => undefined);
+          await bb.sdk.threads
+            .delete({ threadId: worker.id, childThreadsConfirmed: true })
+            .catch(() => undefined);
+        }
+      })();
+
+      inFlightSummaries.set(key, run);
+      try {
+        return await run;
+      } finally {
+        if (inFlightSummaries.get(key) === run) {
+          inFlightSummaries.delete(key);
+        }
+      }
+    }
+
+    function triggerBackgroundSummary(instanceId: string, issueId: string): void {
+      if (disposed) return;
+      const settings = store.getSummarySettings();
+      if (!settings.enabled || !settings.providerId || !settings.model) return;
+      const key = `${instanceId}::${issueId}`;
+      if (inFlightSummaries.has(key)) return;
+
+      void fetchAndCacheIssueDetail(instanceId, issueId, { refresh: false })
+        .then(({ detail }) => {
+          if (!detail || disposed) return;
+          const { fresh } = readCurrentCachedSummary(instanceId, detail.id, detail.updatedAt);
+          if (fresh) return;
+          return runIssueSummaryGeneration(instanceId, detail.id, detail);
+        })
+        .catch((cause) => {
+          bb.log.warn(
+            `Background YouTrack summary failed for ${instanceId}/${issueId}: ${formatError(cause)}`,
+          );
+        });
     }
 
     async function listLinkedThreadsForIssue(
@@ -471,6 +593,139 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
     bb.rpc.register(rpcContract, {
       async state_get() {
         return buildState();
+      },
+
+      async summary_settings_get() {
+        return store.getSummarySettings();
+      },
+
+      async summary_settings_set(input) {
+        const settings = store.setSummarySettings(input);
+        notifyChange("summary-settings-updated", ["state", "summary-settings"]);
+        return { settings };
+      },
+
+      async issue_summary_get(
+        { instanceId, issueId, refresh, generate },
+        ctx,
+      ): Promise<IssueSummaryResult> {
+        const inst = store.getInstance(instanceId);
+        if (!inst) {
+          throw new experimental_PluginRpcRefusal({
+            code: "not_found",
+            message: `YouTrack instance not found: ${instanceId}`,
+          });
+        }
+        const normalized = normalizeIssueId(issueId);
+        if (!normalized) {
+          throw new experimental_PluginRpcRefusal({
+            code: "invalid",
+            message: `Invalid issue ID: ${issueId}`,
+          });
+        }
+
+        const settings = store.getSummarySettings();
+        const configured = Boolean(settings.providerId && settings.model);
+        const cachedIssue = store.getCachedIssue(instanceId, normalized);
+        const cachedUpdatedAt = cachedIssue?.detail?.updatedAt ?? null;
+        const { cached, fresh } = readCurrentCachedSummary(
+          instanceId,
+          normalized,
+          cachedUpdatedAt,
+        );
+
+        const shouldGenerate = generate ?? true;
+        if (!refresh && cached && fresh) {
+          return {
+            summary: cached.summary,
+            cached: true,
+            stale: false,
+            enabled: settings.enabled,
+            configured,
+            generatedAt: cached.generatedAt,
+            providerId: cached.providerId,
+            model: cached.model,
+            error: null,
+          };
+        }
+
+        if (!shouldGenerate || (!refresh && !settings.enabled) || !configured) {
+          return {
+            summary: cached?.summary ?? null,
+            cached: Boolean(cached),
+            stale: Boolean(cached) && !fresh,
+            enabled: settings.enabled,
+            configured,
+            generatedAt: cached?.generatedAt ?? null,
+            providerId: cached?.providerId ?? settings.providerId,
+            model: cached?.model ?? settings.model,
+            error:
+              refresh && !configured
+                ? "Выберите AI-провайдера и модель в Settings → YouTrack."
+                : null,
+          };
+        }
+
+        const { detail, error: detailError } = await fetchAndCacheIssueDetail(
+          instanceId,
+          normalized,
+          { refresh: Boolean(refresh), signal: ctx.experimental_signal },
+        );
+        if (!detail) {
+          return {
+            summary: cached?.summary ?? null,
+            cached: Boolean(cached),
+            stale: Boolean(cached) && !fresh,
+            enabled: settings.enabled,
+            configured,
+            generatedAt: cached?.generatedAt ?? null,
+            providerId: cached?.providerId ?? settings.providerId,
+            model: cached?.model ?? settings.model,
+            error: detailError ?? `Issue ${normalized} not found.`,
+          };
+        }
+
+        const rechecked = readCurrentCachedSummary(instanceId, normalized, detail.updatedAt);
+        if (!refresh && rechecked.cached && rechecked.fresh) {
+          return {
+            summary: rechecked.cached.summary,
+            cached: true,
+            stale: false,
+            enabled: settings.enabled,
+            configured,
+            generatedAt: rechecked.cached.generatedAt,
+            providerId: rechecked.cached.providerId,
+            model: rechecked.cached.model,
+            error: null,
+          };
+        }
+
+        try {
+          const generated = await runIssueSummaryGeneration(instanceId, normalized, detail);
+          return {
+            summary: generated.summary,
+            cached: false,
+            stale: false,
+            enabled: settings.enabled,
+            configured,
+            generatedAt: generated.generatedAt,
+            providerId: generated.providerId,
+            model: generated.model,
+            error: null,
+          };
+        } catch (cause) {
+          return {
+            summary: rechecked.cached?.summary ?? null,
+            cached: Boolean(rechecked.cached),
+            stale: Boolean(rechecked.cached) && !rechecked.fresh,
+            enabled: settings.enabled,
+            configured,
+            generatedAt: rechecked.cached?.generatedAt ?? null,
+            providerId: rechecked.cached?.providerId ?? settings.providerId,
+            model: rechecked.cached?.model ?? settings.model,
+            error: formatError(cause),
+          };
+        }
       },
 
       async instance_save(input, ctx) {
@@ -775,7 +1030,19 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
         );
 
         results.sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
-        return { issues: results, errors };
+        const summarySettings = store.getSummarySettings();
+        const cachedSummaries = store.getIssueSummariesBatch(
+          results.map((item) => ({ instanceId: item.instanceId, issueId: item.id })),
+        );
+        const enriched = results.map((item) => {
+          const cached = cachedSummaries.get(`${item.instanceId}::${item.id}`);
+          const aiSummary =
+            cached && isIssueSummaryCurrent(cached, item.updatedAt, summarySettings)
+              ? cached.summary
+              : null;
+          return aiSummary ? { ...item, aiSummary } : item;
+        });
+        return { issues: enriched, errors };
       },
 
       async issue_get({ instanceId, issueId, refresh }, ctx): Promise<IssueGetResult> {
@@ -801,8 +1068,19 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
           listLinkedThreadsForIssue(instanceId, normalized),
         ]);
         const suggestedBbProjectId = resolveBbProjectForIssue(instanceId, normalized, store);
+        let enrichedIssue = detail;
+        if (detail) {
+          const { cached, fresh } = readCurrentCachedSummary(
+            instanceId,
+            normalized,
+            detail.updatedAt,
+          );
+          if (cached && fresh) {
+            enrichedIssue = { ...detail, aiSummary: cached.summary };
+          }
+        }
         return {
-          issue: detail,
+          issue: enrichedIssue,
           linkedThreads,
           suggestedBbProjectId,
           error,
@@ -825,9 +1103,22 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
           });
         }
 
+        const summarySettings = store.getSummarySettings();
+        const summaryActive = Boolean(
+          summarySettings.enabled && summarySettings.providerId && summarySettings.model,
+        );
         const fallbackUrl = `${inst.baseUrl.replace(/\/+$/, "")}/issue/${encodeURIComponent(normalized)}`;
         const cached = store.getCachedIssue(instanceId, normalized);
         if (cached && Date.now() - cached.fetchedAt < CACHE_TTL_MS) {
+          const updatedAt = cached.detail?.updatedAt ?? null;
+          const { cached: sum, fresh } = readCurrentCachedSummary(
+            instanceId,
+            normalized,
+            updatedAt,
+          );
+          if (!fresh && summaryActive) {
+            triggerBackgroundSummary(instanceId, normalized);
+          }
           return {
             found: true,
             instanceId: inst.id,
@@ -840,6 +1131,8 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
             assignee: cached.assignee,
             resolved: cached.resolved,
             url: cached.url,
+            aiSummary: sum && fresh ? sum.summary : null,
+            summaryEnabled: summaryActive,
           };
         }
 
@@ -860,7 +1153,18 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
             assignee: cached?.assignee ?? null,
             resolved: cached?.resolved ?? null,
             url: fallbackUrl,
+            aiSummary: null,
+            summaryEnabled: summaryActive,
           };
+        }
+
+        const { cached: sum, fresh } = readCurrentCachedSummary(
+          instanceId,
+          detail.id,
+          detail.updatedAt,
+        );
+        if (!fresh && summaryActive) {
+          triggerBackgroundSummary(instanceId, detail.id);
         }
 
         return {
@@ -875,6 +1179,8 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
           assignee: detail.assignee,
           resolved: detail.resolved,
           url: detail.url,
+          aiSummary: sum && fresh ? sum.summary : null,
+          summaryEnabled: summaryActive,
         };
       },
     });
@@ -1133,6 +1439,7 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
 
     bb.onDispose(() => {
       disposed = true;
+      inFlightSummaries.clear();
     });
 
     // --- CLI `bb youtrack` ---
@@ -1888,6 +2195,104 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
                   lines.push(`  - ${t.threadId} (${t.status}): ${t.title}`);
                 }
               }
+              return { exitCode: 0, stdout: lines.join("\n") };
+            },
+          }),
+
+          "summary-config": cliCommand({
+            summary: "Inspect or configure AI issue summary generation settings",
+            options: {
+              enable: { type: "boolean", description: "Enable automatic AI issue summaries" },
+              disable: { type: "boolean", description: "Disable automatic AI issue summaries" },
+              provider: { type: "string", description: "AI provider ID (e.g. codex, claude-code)" },
+              model: { type: "string", description: "Model ID for the selected provider" },
+              reasoning: {
+                type: "string",
+                description: "Reasoning level (default: low)",
+              },
+              prompt: {
+                type: "string",
+                description: "Custom summary prompt instructions",
+              },
+              "reset-prompt": {
+                type: "boolean",
+                description: "Reset custom prompt back to the built-in default",
+              },
+              json: { type: "boolean", description: "Emit machine-readable JSON" },
+            },
+            async run(input) {
+              if (input.options.enable && input.options.disable) {
+                throw new PluginCliError("Cannot pass both --enable and --disable.", {
+                  code: "conflicting_options",
+                });
+              }
+              if (input.options.prompt !== undefined && input.options["reset-prompt"]) {
+                throw new PluginCliError("Cannot pass both --prompt and --reset-prompt.", {
+                  code: "conflicting_options",
+                });
+              }
+
+              const current = store.getSummarySettings();
+              const hasMutation =
+                input.options.enable !== undefined ||
+                input.options.disable !== undefined ||
+                input.options.provider !== undefined ||
+                input.options.model !== undefined ||
+                input.options.reasoning !== undefined ||
+                input.options.prompt !== undefined ||
+                input.options["reset-prompt"] === true;
+
+              let settings = current;
+              if (hasMutation) {
+                const nextProvider =
+                  input.options.provider !== undefined
+                    ? input.options.provider
+                    : current.providerId;
+                const nextModel =
+                  input.options.model !== undefined ? input.options.model : current.model;
+
+                let nextEnabled: boolean | undefined;
+                if (input.options.enable) {
+                  nextEnabled = true;
+                } else if (input.options.disable) {
+                  nextEnabled = false;
+                } else if (
+                  !current.enabled &&
+                  Boolean(nextProvider && nextModel) &&
+                  (input.options.provider !== undefined || input.options.model !== undefined)
+                ) {
+                  nextEnabled = true;
+                }
+
+                settings = store.setSummarySettings({
+                  ...(nextEnabled !== undefined ? { enabled: nextEnabled } : {}),
+                  ...(input.options.provider !== undefined
+                    ? { providerId: input.options.provider }
+                    : {}),
+                  ...(input.options.model !== undefined ? { model: input.options.model } : {}),
+                  ...(input.options.reasoning !== undefined
+                    ? { reasoningLevel: input.options.reasoning }
+                    : {}),
+                  ...(input.options["reset-prompt"]
+                    ? { prompt: null }
+                    : input.options.prompt !== undefined
+                      ? { prompt: input.options.prompt }
+                      : {}),
+                });
+                notifyChange("cli-summary-config", ["state", "summary-settings"]);
+              }
+
+              if (input.options.json) {
+                return { exitCode: 0, stdout: JSON.stringify({ settings }, null, 2) };
+              }
+
+              const lines = [
+                `AI Summary: ${settings.enabled ? "enabled" : "disabled"}`,
+                `Provider: ${settings.providerId ?? "(not set)"}`,
+                `Model: ${settings.model ?? "(not set)"}`,
+                `Reasoning: ${settings.reasoningLevel}`,
+                `Prompt: ${settings.prompt ? `custom (${settings.prompt.length} chars)` : "built-in default"}`,
+              ];
               return { exitCode: 0, stdout: lines.join("\n") };
             },
           }),

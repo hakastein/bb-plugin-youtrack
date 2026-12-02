@@ -577,4 +577,188 @@ describe("bb-plugin-youtrack server", () => {
 
     await harness.lifecycle.dispose();
   });
+
+  it("generates AI summaries via hidden threads with deduplication, caching, invalidation, cleanup, and CLI config", async () => {
+    let issueUpdatedAt = 2000;
+    const { gateway: baseGateway } = makeMockGateway();
+    const gateway: YouTrackGateway = {
+      ...baseGateway,
+      async getIssue(config, issueId, signal) {
+        const detail = await baseGateway.getIssue(config, issueId, signal);
+        return detail ? { ...detail, updatedAt: issueUpdatedAt } : null;
+      },
+      async searchIssues(config, options) {
+        const list = await baseGateway.searchIssues(config, options);
+        return list.map((item) => ({ ...item, updatedAt: issueUpdatedAt }));
+      },
+    };
+
+    let spawnCount = 0;
+    const spawnedArgs: Array<Record<string, unknown>> = [];
+    const stoppedIds: string[] = [];
+    const deletedArgs: Array<{ threadId: string; childThreadsConfirmed: boolean }> = [];
+    let releaseWait: (() => void) | null = null;
+    let nextOutput = "Краткое саммари задачи DEV-123 в два предложения.";
+
+    const { bb, harness } = createFakePluginHost({
+      pluginId: "youtrack",
+      sdk: {
+        projects: { list: async () => [] },
+        threads: {
+          spawn: async (args) => {
+            spawnCount += 1;
+            spawnedArgs.push(args as unknown as Record<string, unknown>);
+            return makeThreadResponse({
+              id: `thr_hidden_${spawnCount}`,
+              projectId: "proj_personal",
+              visibility: "hidden",
+            });
+          },
+          wait: async ({ threadId }) => {
+            if (releaseWait === null && spawnCount === 1) {
+              await new Promise<void>((resolve) => {
+                releaseWait = resolve;
+              });
+            }
+            return {
+              matched: true,
+              target: { kind: "status", status: "idle" },
+              thread: makeThreadResponse({ id: threadId, status: "idle" }),
+              threadId,
+            } as never;
+          },
+          output: async () => ({ output: nextOutput }),
+          stop: async ({ threadId }) => {
+            stoppedIds.push(threadId);
+            return { ok: true };
+          },
+          delete: async (args) => {
+            deletedArgs.push(args);
+            return { ok: true };
+          },
+        },
+      },
+    });
+
+    await createYouTrackPlugin({ gateway })(bb);
+    await harness.behavior.callRpc("instance_save", {
+      id: "work",
+      name: "Work",
+      baseUrl: "https://yt.macrodigital.ru",
+      token: "perm:secret",
+    });
+
+    // Configure via CLI `bb youtrack summary-config`
+    const cfgRes = await harness.behavior.runCli([
+      "summary-config",
+      "--provider",
+      "codex",
+      "--model",
+      "gpt-6.2-sol",
+      "--json",
+    ]);
+    expect(cfgRes.exitCode).toBe(0);
+    const parsedCfg = JSON.parse(cfgRes.stdout) as {
+      settings: { enabled: boolean; providerId: string; model: string; reasoningLevel: string };
+    };
+    expect(parsedCfg.settings).toMatchObject({
+      enabled: true,
+      providerId: "codex",
+      model: "gpt-6.2-sol",
+      reasoningLevel: "low",
+    });
+
+    // Two concurrent requests for the same issue must deduplicate into a SINGLE hidden thread spawn
+    const p1 = harness.behavior.callRpc("issue_summary_get", {
+      instanceId: "work",
+      issueId: "DEV-123",
+    }) as Promise<{ summary: string | null; cached: boolean; error: string | null }>;
+    const p2 = harness.behavior.callRpc("issue_summary_get", {
+      instanceId: "work",
+      issueId: "DEV-123",
+    }) as Promise<{ summary: string | null; cached: boolean; error: string | null }>;
+
+    // Allow microtasks to reach threads.wait
+    await new Promise((r) => setTimeout(r, 15));
+    expect(spawnCount).toBe(1);
+    expect(spawnedArgs[0]).toMatchObject({
+      visibility: "hidden",
+      projectId: "proj_personal",
+      providerId: "codex",
+      model: "gpt-6.2-sol",
+      reasoningLevel: "low",
+    });
+
+    releaseWait!();
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1.summary).toBe("Краткое саммари задачи DEV-123 в два предложения.");
+    expect(r2.summary).toBe("Краткое саммари задачи DEV-123 в два предложения.");
+    expect(spawnCount).toBe(1);
+    expect(stoppedIds).toEqual(["thr_hidden_1"]);
+    expect(deletedArgs).toEqual([{ threadId: "thr_hidden_1", childThreadsConfirmed: true }]);
+
+    // Subsequent call hits SQLite cache without spawning a new thread
+    const r3 = (await harness.behavior.callRpc("issue_summary_get", {
+      instanceId: "work",
+      issueId: "DEV-123",
+    })) as { summary: string | null; cached: boolean };
+    expect(r3.cached).toBe(true);
+    expect(r3.summary).toBe("Краткое саммари задачи DEV-123 в два предложения.");
+    expect(spawnCount).toBe(1);
+
+    // issue_preview and issues_search return cached aiSummary
+    const preview = (await harness.behavior.callRpc("issue_preview", {
+      instanceId: "work",
+      issueId: "DEV-123",
+    })) as { aiSummary?: string | null; summaryEnabled?: boolean };
+    expect(preview.aiSummary).toBe("Краткое саммари задачи DEV-123 в два предложения.");
+    expect(preview.summaryEnabled).toBe(true);
+
+    const search = (await harness.behavior.callRpc("issues_search", {
+      instanceId: "work",
+      query: "DEV-123",
+    })) as { issues: Array<{ id: string; aiSummary?: string | null }> };
+    expect(search.issues[0]?.aiSummary).toBe("Краткое саммари задачи DEV-123 в два предложения.");
+
+    // Changing custom prompt invalidates cache and regenerates
+    nextOutput = "Новое саммари по кастомному промпту.";
+    await harness.behavior.callRpc("summary_settings_set", {
+      prompt: "Отвечай в 1 предложении.",
+    });
+    const r4 = (await harness.behavior.callRpc("issue_summary_get", {
+      instanceId: "work",
+      issueId: "DEV-123",
+    })) as { summary: string | null; cached: boolean };
+    expect(r4.cached).toBe(false);
+    expect(r4.summary).toBe("Новое саммари по кастомному промпту.");
+    expect(spawnCount).toBe(2);
+    expect(deletedArgs).toHaveLength(2);
+
+    // Updating issue updatedAt + refresh regenerates again
+    issueUpdatedAt = 9999;
+    nextOutput = "Обновлённое саммари после правки задачи.";
+    const r5 = (await harness.behavior.callRpc("issue_summary_get", {
+      instanceId: "work",
+      issueId: "DEV-123",
+      refresh: true,
+    })) as { summary: string | null; cached: boolean };
+    expect(r5.summary).toBe("Обновлённое саммари после правки задачи.");
+    expect(spawnCount).toBe(3);
+
+    // CLI reset-prompt + disable
+    const resetRes = await harness.behavior.runCli([
+      "summary-config",
+      "--reset-prompt",
+      "--disable",
+      "--json",
+    ]);
+    expect(resetRes.exitCode).toBe(0);
+    const resetParsed = JSON.parse(resetRes.stdout) as {
+      settings: { enabled: boolean; prompt: string | null };
+    };
+    expect(resetParsed.settings.enabled).toBe(false);
+    expect(resetParsed.settings.prompt).toBeNull();
+
+    await harness.lifecycle.dispose();
+  });
 });

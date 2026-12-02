@@ -1,6 +1,7 @@
 .bb-yt-autolink {
   display: inline-flex;
   align-items: center;
+  gap: 0.2rem;
   border-radius: 0.25rem;
   padding: 0 0.25rem;
   font-weight: 500;
@@ -9,6 +10,23 @@
   text-underline-offset: 2px;
   cursor: pointer;
   color: var(--primary, inherit);
+}
+
+.bb-yt-autolink::before {
+  content: "";
+  display: inline-block;
+  width: 0.85em;
+  height: 0.85em;
+  flex-shrink: 0;
+  background-color: currentColor;
+  -webkit-mask-image: var(--bb-yt-icon-mask, none);
+  mask-image: var(--bb-yt-icon-mask, none);
+  -webkit-mask-repeat: no-repeat;
+  mask-repeat: no-repeat;
+  -webkit-mask-position: center;
+  mask-position: center;
+  -webkit-mask-size: contain;
+  mask-size: contain;
 }
 
 .bb-yt-autolink:hover,
@@ -21,7 +39,7 @@
 .bb-yt-tooltip {
   position: fixed;
   z-index: 9999;
-  max-width: 22rem;
+  max-width: 24rem;
   pointer-events: none;
   border-radius: 0.5rem;
   border: 1px solid var(--border, rgba(127, 127, 127, 0.28));
@@ -31,4 +49,15 @@
   font-size: 0.75rem;
   line-height: 1.35;
   box-shadow: 0 8px 24px rgba(0, 0, 0, 0.24);
+}
+
+.bb-yt-tooltip-summary {
+  margin-top: 0.375rem;
+  padding-top: 0.375rem;
+  border-top: 1px solid var(--border, rgba(127, 127, 127, 0.24));
+  opacity: 0.9;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
