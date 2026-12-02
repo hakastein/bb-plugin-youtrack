@@ -580,12 +580,24 @@ describe("bb-plugin-youtrack server", () => {
 
   it("generates AI summaries via hidden threads with deduplication, caching, invalidation, cleanup, and CLI config", async () => {
     let issueUpdatedAt = 2000;
+    const longDescription = "Подробное описание длинной задачи для проверки AI-саммари. ".repeat(20);
     const { gateway: baseGateway } = makeMockGateway();
     const gateway: YouTrackGateway = {
       ...baseGateway,
       async getIssue(config, issueId, signal) {
-        const detail = await baseGateway.getIssue(config, issueId, signal);
-        return detail ? { ...detail, updatedAt: issueUpdatedAt } : null;
+        const lookupId = issueId === "OPS-1" ? "DEV-123" : issueId;
+        const detail = await baseGateway.getIssue(config, lookupId, signal);
+        if (!detail) return null;
+        if (issueId === "DEV-123") {
+          return { ...detail, description: longDescription, updatedAt: issueUpdatedAt };
+        }
+        return {
+          ...detail,
+          id: issueId,
+          description: "Короткий текст задачи.",
+          comments: [],
+          updatedAt: issueUpdatedAt,
+        };
       },
       async searchIssues(config, options) {
         const list = await baseGateway.searchIssues(config, options);
@@ -743,6 +755,16 @@ describe("bb-plugin-youtrack server", () => {
       refresh: true,
     })) as { summary: string | null; cached: boolean };
     expect(r5.summary).toBe("Обновлённое саммари после правки задачи.");
+
+    // Short issue skips LLM thread spawn and returns its concise text directly
+    const spawnsBeforeShort = spawnCount;
+    const shortRes = (await harness.behavior.callRpc("issue_summary_get", {
+      instanceId: "work",
+      issueId: "OPS-1",
+    })) as { summary: string | null; cached: boolean; providerId: string | null };
+    expect(shortRes.summary).toBe("Короткий текст задачи.");
+    expect(shortRes.providerId).toBeNull();
+    expect(spawnCount).toBe(spawnsBeforeShort);
     expect(spawnCount).toBe(3);
 
     // CLI reset-prompt + disable

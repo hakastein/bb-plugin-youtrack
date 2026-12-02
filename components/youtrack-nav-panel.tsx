@@ -234,7 +234,7 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
               variant={viewMode === "list" ? "secondary" : "ghost"}
               onClick={() => setViewMode("list")}
             >
-              <Icon name="List" className="h-3.5 w-3.5" />
+              <Icon name="ListView" className="h-3.5 w-3.5" />
               Список
             </Button>
             <Button
@@ -243,7 +243,7 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
               variant={viewMode === "board" ? "secondary" : "ghost"}
               onClick={() => setViewMode("board")}
             >
-              <Icon name="Columns" className="h-3.5 w-3.5" />
+              <Icon name="Columns2" className="h-3.5 w-3.5" />
               По статусу
             </Button>
           </div>
@@ -280,7 +280,7 @@ export function YouTrackNavPanel({ subPath }: PluginNavPanelProps) {
             disabled={instances.length === 0}
             onClick={openSaveFilterDialog}
           >
-            <Icon name="Bookmark" className="h-3.5 w-3.5" />
+            <Icon name="Star" className="h-3.5 w-3.5" />
             Сохранить фильтр
           </Button>
         </form>

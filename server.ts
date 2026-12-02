@@ -34,6 +34,7 @@ import {
 } from "./lib/rpc-contract";
 import { MIGRATIONS, YouTrackStore, type StoredInstanceRow } from "./lib/store";
 import {
+  buildDirectShortSummary,
   buildIssueSummaryPrompt,
   computePromptHash,
   DEFAULT_SUMMARY_REASONING_LEVEL,
@@ -439,6 +440,7 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
       void fetchAndCacheIssueDetail(instanceId, issueId, { refresh: false })
         .then(({ detail }) => {
           if (!detail || disposed) return;
+          if (buildDirectShortSummary(detail) !== null) return;
           const { fresh } = readCurrentCachedSummary(instanceId, detail.id, detail.updatedAt);
           if (fresh) return;
           return runIssueSummaryGeneration(instanceId, detail.id, detail);
@@ -649,6 +651,23 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
           };
         }
 
+        if (!refresh && cachedIssue?.detail) {
+          const direct = buildDirectShortSummary(cachedIssue.detail);
+          if (direct !== null) {
+            return {
+              summary: direct || null,
+              cached: false,
+              stale: false,
+              enabled: settings.enabled,
+              configured,
+              generatedAt: null,
+              providerId: null,
+              model: null,
+              error: null,
+            };
+          }
+        }
+
         if (!shouldGenerate || (!refresh && !settings.enabled) || !configured) {
           return {
             summary: cached?.summary ?? null,
@@ -698,6 +717,23 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
             model: rechecked.cached.model,
             error: null,
           };
+        }
+
+        if (!refresh) {
+          const direct = buildDirectShortSummary(detail);
+          if (direct !== null) {
+            return {
+              summary: direct || null,
+              cached: false,
+              stale: false,
+              enabled: settings.enabled,
+              configured,
+              generatedAt: null,
+              providerId: null,
+              model: null,
+              error: null,
+            };
+          }
         }
 
         try {
@@ -1116,7 +1152,8 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
             normalized,
             updatedAt,
           );
-          if (!fresh && summaryActive) {
+          const directShort = cached.detail ? buildDirectShortSummary(cached.detail) : null;
+          if (!fresh && directShort === null && summaryActive) {
             triggerBackgroundSummary(instanceId, normalized);
           }
           return {
@@ -1131,7 +1168,7 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
             assignee: cached.assignee,
             resolved: cached.resolved,
             url: cached.url,
-            aiSummary: sum && fresh ? sum.summary : null,
+            aiSummary: sum && fresh ? sum.summary : directShort || null,
             summaryEnabled: summaryActive,
           };
         }
@@ -1163,7 +1200,8 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
           detail.id,
           detail.updatedAt,
         );
-        if (!fresh && summaryActive) {
+        const directShort = buildDirectShortSummary(detail);
+        if (!fresh && directShort === null && summaryActive) {
           triggerBackgroundSummary(instanceId, detail.id);
         }
 
@@ -1179,7 +1217,7 @@ export function createYouTrackPlugin(options?: CreateYouTrackPluginOptions) {
           assignee: detail.assignee,
           resolved: detail.resolved,
           url: detail.url,
-          aiSummary: sum && fresh ? sum.summary : null,
+          aiSummary: sum && fresh ? sum.summary : directShort || null,
           summaryEnabled: summaryActive,
         };
       },

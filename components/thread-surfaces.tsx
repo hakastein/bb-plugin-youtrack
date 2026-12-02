@@ -812,7 +812,7 @@ export function YouTrackDirectiveCard({
             onClick={() => void handleGenerateSummary()}
             className="inline-flex items-center gap-1 text-[11px] text-muted-foreground hover:text-foreground disabled:opacity-60"
           >
-            <Icon name="Sparkles" className="h-3 w-3" />
+            <Icon name="AiContentGenerator01" className="h-3 w-3" />
             <span>{generatingSummary ? "Генерация саммари…" : "Саммари"}</span>
           </button>
         </div>

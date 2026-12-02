@@ -205,7 +205,7 @@ export function IssueDetailView({
             onClick={() => void load(true)}
             title="Обновить из YouTrack"
           >
-            <Icon name="RefreshCw" className="h-3.5 w-3.5" />
+            <Icon name="RotateCcw" className="h-3.5 w-3.5" />
           </Button>
           <Button
             type="button"
@@ -244,7 +244,7 @@ export function IssueDetailView({
         <section className="rounded-lg border border-border bg-muted/30 p-3 space-y-1.5">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-foreground">
-              <Icon name="Sparkles" className="h-3.5 w-3.5 text-primary" />
+              <Icon name="AiContentGenerator01" className="h-3.5 w-3.5 text-primary" />
               <span>Краткое саммари</span>
               {summaryState?.stale && !summaryLoading && (
                 <span className="rounded bg-muted px-1.5 py-0.5 text-[10px] font-normal text-muted-foreground">
@@ -260,7 +260,7 @@ export function IssueDetailView({
                 disabled={summaryLoading}
                 onClick={() => void loadSummary({ refresh: true, generate: true })}
               >
-                <Icon name="RefreshCw" className={`h-3 w-3 ${summaryLoading ? "animate-spin" : ""}`} />
+                <Icon name="RotateCcw" className={`h-3 w-3 ${summaryLoading ? "animate-spin" : ""}`} />
                 {summaryLoading
                   ? "Генерация…"
                   : summaryState.summary

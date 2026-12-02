@@ -346,7 +346,7 @@ export function YouTrackSettingsSection() {
                       disabled={busyKey !== null}
                       onClick={() => void handleTestInstance(inst.id)}
                     >
-                      <Icon name="RefreshCw" className="h-3.5 w-3.5" />
+                      <Icon name="RotateCcw" className="h-3.5 w-3.5" />
                       Проверить
                     </Button>
                     <Button

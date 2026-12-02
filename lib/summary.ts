@@ -3,8 +3,43 @@ import type { IssueAiSummary, SummarySettings, YouTrackIssueDetail } from "./typ
 
 export const DEFAULT_SUMMARY_REASONING_LEVEL = "low";
 
+/**
+ * Issues whose description + comments are already concise (within these limits)
+ * are displayed directly without spawning an LLM summarization thread.
+ */
+export const SHORT_ISSUE_MAX_CHARS = 700;
+export const SHORT_ISSUE_MAX_COMMENTS = 2;
+
 export const DEFAULT_SUMMARY_PROMPT =
   "Дай краткое саммари задачи YouTrack в 2–3 лаконичных предложениях на языке самой задачи: суть проблемы или цели, ключевые детали и актуальный статус/контекст из последних комментариев. Пиши сплошным текстом без заголовков, списков, markdown-разметки и вводных фраз.";
+
+/**
+ * Returns the issue's own concise text when the issue is already short enough
+ * not to need LLM summarization (e.g. short description + up to 2 short
+ * comments). Returns `null` when the issue is long enough to warrant AI
+ * summarization.
+ */
+export function buildDirectShortSummary(issue: YouTrackIssueDetail): string | null {
+  const nonEmptyComments = issue.comments
+    .map((c) => c.text.trim())
+    .filter((text) => text.length > 0);
+  if (nonEmptyComments.length > SHORT_ISSUE_MAX_COMMENTS) {
+    return null;
+  }
+
+  const description = issue.description.trim();
+  const parts: string[] = [];
+  if (description) parts.push(description);
+  for (const comment of nonEmptyComments) {
+    parts.push(comment);
+  }
+
+  const combined = parts.join("\n\n").trim();
+  if (combined.length > SHORT_ISSUE_MAX_CHARS) {
+    return null;
+  }
+  return combined;
+}
 
 export function getEffectiveSummaryPrompt(customPrompt: string | null | undefined): string {
   const trimmed = customPrompt?.trim();
