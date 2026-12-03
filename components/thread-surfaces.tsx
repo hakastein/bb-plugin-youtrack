@@ -45,7 +45,6 @@ export function YouTrackAppOverlay() {
     autolinkBridge.setIssuePrefetcher((instanceId, issueIds) => {
       void rpc.call("issues_prefetch", { instanceId, issueIds }).catch(() => undefined);
     });
-    autolinkBridge.setExternalOpener((url) => navigate.openUrl(url));
     autolinkBridge.setFallbackNavigator((instanceId, issueId) =>
       navigate.toPluginPanel("youtrack", {
         subPath: `issue/${instanceId}/${issueId}`,
@@ -55,7 +54,6 @@ export function YouTrackAppOverlay() {
     return () => {
       autolinkBridge.setPreviewFetcher(null);
       autolinkBridge.setIssuePrefetcher(null);
-      autolinkBridge.setExternalOpener(null);
       autolinkBridge.setFallbackNavigator(null);
     };
   }, [rpc, navigate]);

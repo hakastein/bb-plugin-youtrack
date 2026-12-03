@@ -18,7 +18,6 @@ export interface AutolinkTooltipLabels {
 type PanelOpener = (instanceId: string, issueId: string) => boolean;
 type PreviewFetcher = (instanceId: string, issueId: string) => Promise<IssuePreview>;
 type IssuePrefetcher = (instanceId: string, issueIds: string[]) => void;
-type ExternalOpener = (url: string) => boolean;
 type FallbackNavigator = (instanceId: string, issueId: string) => void;
 type ScopeListener = (scope: ActiveAutolinkScope | null) => void;
 type PreviewInvalidationListener = () => void;
@@ -51,7 +50,6 @@ const SKIP_SELECTOR = [
   "[data-sidebar='footer']",
   "[data-sidebar-thread-shortcut-target]",
   "[data-slot='sidebar']",
-  "code",
   "pre",
   "textarea",
   "input",
@@ -98,7 +96,6 @@ export class AutolinkBridge {
   private readonly panelOpeners = new Map<string, PanelOpener>();
   private previewFetcher: PreviewFetcher | null = null;
   private issuePrefetcher: IssuePrefetcher | null = null;
-  private externalOpener: ExternalOpener | null = null;
   private fallbackNavigator: FallbackNavigator | null = null;
 
   getActiveScope(): ActiveAutolinkScope | null {
@@ -162,11 +159,6 @@ export class AutolinkBridge {
       listener();
     }
   }
-
-  setExternalOpener(opener: ExternalOpener | null): void {
-    this.externalOpener = opener;
-  }
-
   setFallbackNavigator(nav: FallbackNavigator | null): void {
     this.fallbackNavigator = nav;
   }
@@ -188,15 +180,6 @@ export class AutolinkBridge {
       }
     }
     this.fallbackNavigator?.(instanceId, issueId);
-  }
-
-  openExternal(url: string): void {
-    if (this.externalOpener && this.externalOpener(url)) {
-      return;
-    }
-    if (typeof window !== "undefined") {
-      window.open(url, "_blank", "noopener,noreferrer");
-    }
   }
 }
 
@@ -221,13 +204,13 @@ function resolveScanRoots(root: HTMLElement): HTMLElement[] {
 }
 
 export function unwrapAutolinks(root: ParentNode): void {
-  const spans = root.querySelectorAll<HTMLElement>("[data-bb-youtrack-link]");
+  const links = root.querySelectorAll<HTMLElement>("[data-bb-youtrack-link]");
   const parents = new Set<Node>();
-  for (const span of spans) {
-    const parent = span.parentNode;
+  for (const link of links) {
+    const parent = link.parentNode;
     if (!parent) continue;
-    const doc = span.ownerDocument ?? document;
-    parent.replaceChild(doc.createTextNode(span.textContent ?? ""), span);
+    const doc = link.ownerDocument ?? document;
+    parent.replaceChild(doc.createTextNode(link.textContent ?? ""), link);
     parents.add(parent);
   }
   for (const parent of parents) {
@@ -260,6 +243,7 @@ export function linkifySubtree(
 
   let linkedCount = 0;
   const baseUrl = scope.baseUrl.replace(/\/+$/, "");
+  const hasSafeHttpUrl = /^https?:\/\//i.test(baseUrl);
 
   for (const textNode of candidates) {
     const parent = textNode.parentNode;
@@ -282,19 +266,18 @@ export function linkifySubtree(
         frag.appendChild(doc.createTextNode(text.slice(lastIndex, index)));
       }
 
-      const span = doc.createElement("span");
-      span.className = "bb-yt-autolink";
-      span.textContent = issueId;
-      span.setAttribute("role", "button");
-      span.setAttribute("tabindex", "0");
-      span.setAttribute("data-bb-youtrack-link", issueId);
-      span.setAttribute("data-bb-youtrack-instance", scope.instanceId);
-      span.setAttribute("data-bb-youtrack-thread", scope.threadId);
-      span.setAttribute(
-        "data-bb-youtrack-url",
-        `${baseUrl}/issue/${encodeURIComponent(issueId)}`,
-      );
-      frag.appendChild(span);
+      const link = doc.createElement("a");
+      link.className = "bb-yt-autolink";
+      link.textContent = issueId;
+      if (hasSafeHttpUrl) {
+        link.href = `${baseUrl}/issue/${encodeURIComponent(issueId)}`;
+        link.target = "_blank";
+        link.rel = "noopener noreferrer";
+      }
+      link.setAttribute("data-bb-youtrack-link", issueId);
+      link.setAttribute("data-bb-youtrack-instance", scope.instanceId);
+      link.setAttribute("data-bb-youtrack-thread", scope.threadId);
+      frag.appendChild(link);
 
       lastIndex = index + issueId.length;
       linkedCount += 1;
@@ -611,44 +594,57 @@ export function mountYouTrackAutolink(options: MountAutolinkOptions): () => void
     return raw.closest<HTMLElement>("[data-bb-youtrack-link]");
   }
 
-  function handleActivate(target: HTMLElement, openExternal: boolean): void {
+  function handleActivate(target: HTMLElement): void {
     const issueId = target.getAttribute("data-bb-youtrack-link");
     const instanceId = target.getAttribute("data-bb-youtrack-instance");
     const threadId = target.getAttribute("data-bb-youtrack-thread");
-    const url = target.getAttribute("data-bb-youtrack-url");
     if (!issueId || !instanceId) return;
 
     tooltip.hide();
-    if (openExternal && url) {
-      bridge.openExternal(url);
-      return;
-    }
     bridge.openIssue(instanceId, issueId, threadId);
   }
 
   const onClick = (event: MouseEvent) => {
     const target = findLinkTarget(event.target);
     if (!target) return;
+    tooltip.hide();
+    if (
+      event.defaultPrevented ||
+      event.button !== 0 ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
     event.preventDefault();
     event.stopPropagation();
-    handleActivate(target, event.metaKey || event.ctrlKey || event.button === 1);
+    handleActivate(target);
   };
 
   const onAuxClick = (event: MouseEvent) => {
     if (event.button !== 1) return;
     const target = findLinkTarget(event.target);
     if (!target) return;
-    event.preventDefault();
-    event.stopPropagation();
-    handleActivate(target, true);
+    tooltip.hide();
   };
 
   const onKeyDown = (event: KeyboardEvent) => {
-    if (event.key !== "Enter" && event.key !== " ") return;
+    if (
+      event.key !== "Enter" ||
+      event.metaKey ||
+      event.ctrlKey ||
+      event.shiftKey ||
+      event.altKey
+    ) {
+      return;
+    }
     const target = findLinkTarget(event.target);
     if (!target) return;
     event.preventDefault();
-    handleActivate(target, event.metaKey || event.ctrlKey);
+    event.stopPropagation();
+    handleActivate(target);
   };
 
   const onPointerOver = (event: Event) => {

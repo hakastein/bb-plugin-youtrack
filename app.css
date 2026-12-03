@@ -12,6 +12,10 @@
   color: var(--primary, inherit);
 }
 
+code > .bb-yt-autolink {
+  padding: 0;
+}
+
 .bb-yt-autolink::before {
   content: "";
   display: inline-block;

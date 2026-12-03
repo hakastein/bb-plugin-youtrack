@@ -71,10 +71,9 @@ describe("YouTrack DOM autolinkifier", () => {
     vi.useRealTimers();
   });
 
-  it("matches only active project codes, skips code/links/inputs, handles clicks/hover, and cleans up completely", async () => {
+  it("renders real anchors, linkifies inline code, skips pre/links/inputs, and leaves modifier/middle clicks to the browser", async () => {
     const bridge = new AutolinkBridge();
     const openedInPanel = vi.fn(() => true);
-    const openedExternal = vi.fn(() => true);
     const fetchedPreview = vi.fn(async () => ({
       found: true,
       instanceId: "work",
@@ -92,7 +91,6 @@ describe("YouTrack DOM autolinkifier", () => {
     }));
 
     bridge.registerPanelOpener("thr_1", openedInPanel);
-    bridge.setExternalOpener(openedExternal);
     bridge.setPreviewFetcher(fetchedPreview);
     bridge.setActiveScope({
       threadId: "thr_1",
@@ -104,9 +102,9 @@ describe("YouTrack DOM autolinkifier", () => {
     const container = document.createElement("div");
     container.innerHTML = `
       <p id="msg">Fix DEV-123 with UTF-8 over HTTP-2 and ignore OPS-9.</p>
-      <code>DEV-123</code>
-      <pre>DEV-456</pre>
-      <a href="https://example.com">DEV-789</a>
+      <code id="inline-code">DEV-123</code>
+      <pre><code>DEV-456</code></pre>
+      <a id="existing-link" href="https://example.com">DEV-789</a>
       <div contenteditable="true">DEV-999</div>
     `;
     document.body.appendChild(container);
@@ -118,25 +116,28 @@ describe("YouTrack DOM autolinkifier", () => {
       signal: controller.signal,
     });
 
-    const links = container.querySelectorAll<HTMLElement>("[data-bb-youtrack-link]");
-    expect(links).toHaveLength(1);
-    expect(links[0]!.textContent).toBe("DEV-123");
-    expect(container.querySelector("code")?.querySelector("[data-bb-youtrack-link]")).toBeNull();
-    expect(container.querySelector("pre")?.querySelector("[data-bb-youtrack-link]")).toBeNull();
-    expect(container.querySelector("a")?.querySelector("[data-bb-youtrack-link]")).toBeNull();
+    const links = container.querySelectorAll<HTMLAnchorElement>("[data-bb-youtrack-link]");
+    expect(links).toHaveLength(2);
+    for (const link of links) {
+      expect(link.tagName).toBe("A");
+      expect(link.textContent).toBe("DEV-123");
+      expect(link.href).toBe("https://youtrack.example.com/issue/DEV-123");
+      expect(link.target).toBe("_blank");
+      expect(link.rel).toBe("noopener noreferrer");
+    }
+    expect(container.querySelector("#inline-code [data-bb-youtrack-link]")).not.toBeNull();
+    expect(container.querySelector("pre [data-bb-youtrack-link]")).toBeNull();
+    expect(container.querySelector("#existing-link [data-bb-youtrack-link]")).toBeNull();
     expect(
       container.querySelector("[contenteditable]")?.querySelector("[data-bb-youtrack-link]"),
     ).toBeNull();
 
-    // Plain click -> opens in thread side panel
-    links[0]!.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }));
+    // Plain click -> prevents default navigation and opens in thread side panel
+    const plainClick = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    links[0]!.dispatchEvent(plainClick);
+    expect(plainClick.defaultPrevented).toBe(true);
+    expect(openedInPanel).toHaveBeenCalledTimes(1);
     expect(openedInPanel).toHaveBeenCalledWith("work", "DEV-123");
-
-    // Ctrl+click -> opens external YouTrack URL
-    links[0]!.dispatchEvent(
-      new MouseEvent("click", { bubbles: true, cancelable: true, ctrlKey: true }),
-    );
-    expect(openedExternal).toHaveBeenCalledWith("https://youtrack.example.com/issue/DEV-123");
 
     // Hover -> renders tooltip with preview data
     vi.useFakeTimers();
@@ -151,12 +152,58 @@ describe("YouTrack DOM autolinkifier", () => {
       "Short summary of the build issue.",
     );
 
-    // Switching to an unbound thread unwraps all spans
+    // Ctrl+click -> hides tooltip and leaves native anchor navigation unprevented
+    const ctrlClick = new MouseEvent("click", {
+      bubbles: true,
+      cancelable: true,
+      button: 0,
+      ctrlKey: true,
+    });
+    links[0]!.dispatchEvent(ctrlClick);
+    expect(ctrlClick.defaultPrevented).toBe(false);
+    expect(openedInPanel).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("[data-bb-youtrack-tooltip]")).toBeNull();
+
+    // Middle-click (auxclick button=1) -> hides tooltip and leaves native browser tab open unprevented
+    links[1]!.dispatchEvent(new MouseEvent("mouseover", { bubbles: true }));
+    expect(document.querySelector("[data-bb-youtrack-tooltip]")).not.toBeNull();
+    const middleAuxClick = new MouseEvent("auxclick", {
+      bubbles: true,
+      cancelable: true,
+      button: 1,
+    });
+    links[1]!.dispatchEvent(middleAuxClick);
+    expect(middleAuxClick.defaultPrevented).toBe(false);
+    expect(openedInPanel).toHaveBeenCalledTimes(1);
+    expect(document.querySelector("[data-bb-youtrack-tooltip]")).toBeNull();
+
+    // Plain Enter opens side panel; Ctrl+Enter stays browser-owned
+    const plainEnter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      bubbles: true,
+      cancelable: true,
+    });
+    links[1]!.dispatchEvent(plainEnter);
+    expect(plainEnter.defaultPrevented).toBe(true);
+    expect(openedInPanel).toHaveBeenCalledTimes(2);
+
+    const ctrlEnter = new KeyboardEvent("keydown", {
+      key: "Enter",
+      ctrlKey: true,
+      bubbles: true,
+      cancelable: true,
+    });
+    links[1]!.dispatchEvent(ctrlEnter);
+    expect(ctrlEnter.defaultPrevented).toBe(false);
+    expect(openedInPanel).toHaveBeenCalledTimes(2);
+
+    // Switching to an unbound thread unwraps all anchors back into plain text
     bridge.setActiveScope(null);
     expect(container.querySelectorAll("[data-bb-youtrack-link]")).toHaveLength(0);
     expect(container.querySelector("#msg")?.textContent).toBe(
       "Fix DEV-123 with UTF-8 over HTTP-2 and ignore OPS-9.",
     );
+    expect(container.querySelector("#inline-code")?.textContent).toBe("DEV-123");
 
     // Re-enable and then dispose: verifies complete teardown
     bridge.setActiveScope({
@@ -165,7 +212,7 @@ describe("YouTrack DOM autolinkifier", () => {
       baseUrl: "https://youtrack.example.com",
       projectShortNames: ["DEV"],
     });
-    expect(container.querySelectorAll("[data-bb-youtrack-link]")).toHaveLength(1);
+    expect(container.querySelectorAll("[data-bb-youtrack-link]")).toHaveLength(2);
 
     dispose();
     expect(container.querySelectorAll("[data-bb-youtrack-link]")).toHaveLength(0);
