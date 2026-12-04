@@ -18,6 +18,7 @@ interface IssueDetailViewProps {
   instanceId: string;
   issueId: string;
   compact?: boolean;
+  contextProjectId?: string | null;
   onSelectIssue?: (instanceId: string, issueId: string) => void;
   onBack?: () => void;
 }
@@ -35,6 +36,7 @@ export function IssueDetailView({
   instanceId,
   issueId,
   compact = false,
+  contextProjectId = null,
   onSelectIssue,
   onBack,
 }: IssueDetailViewProps) {
@@ -475,6 +477,7 @@ export function IssueDetailView({
       <StartThreadDialog
         issue={issue}
         suggestedBbProjectId={data?.suggestedBbProjectId ?? null}
+        contextProjectId={contextProjectId}
         open={startDialogOpen}
         onOpenChange={setStartDialogOpen}
       />

@@ -2,6 +2,7 @@ import { useMemo } from "react";
 import {
   experimental_NewThreadComposer as NewThreadComposer,
   experimental_usePluginId,
+  useBbContext,
   useBbNavigate,
   useRpc,
   useSdk,
@@ -27,6 +28,7 @@ import type { YouTrackIssueDetail } from "@/lib/types";
 interface StartThreadDialogProps {
   issue: YouTrackIssueDetail;
   suggestedBbProjectId: string | null;
+  contextProjectId: string | null;
   open: boolean;
   onOpenChange: (open: boolean) => void;
 }
@@ -34,6 +36,7 @@ interface StartThreadDialogProps {
 export function StartThreadDialog({
   issue,
   suggestedBbProjectId,
+  contextProjectId,
   open,
   onOpenChange,
 }: StartThreadDialogProps) {
@@ -41,6 +44,8 @@ export function StartThreadDialog({
   const rpc = useRpc<typeof rpcContract>();
   const navigate = useBbNavigate();
   const pluginId = experimental_usePluginId();
+  const bbContext = useBbContext();
+  const defaultProjectId = contextProjectId ?? bbContext.projectId ?? suggestedBbProjectId;
   const { t } = useI18n();
   const { data: pluginState, isLoading } = usePluginStateQuery(open);
 
@@ -63,7 +68,7 @@ export function StartThreadDialog({
             <p className="py-4 text-xs text-muted-foreground">{t("common.loading")}</p>
           ) : (
             <NewThreadComposer
-              defaultProjectId={suggestedBbProjectId ?? undefined}
+              defaultProjectId={defaultProjectId ?? undefined}
               initialPrompt={initialPrompt}
               draftKey={`youtrack-start:${issue.instanceId}:${issue.id}`}
               layout="document"

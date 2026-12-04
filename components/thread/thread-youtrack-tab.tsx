@@ -94,6 +94,7 @@ export function ThreadYouTrackTab({
           compact
           instanceId={active.instanceId}
           issueId={active.issueId}
+          contextProjectId={scopeData?.projectId ?? null}
           onSelectIssue={(nextInstanceId, nextIssueId) =>
             setSelected({ instanceId: nextInstanceId, issueId: nextIssueId })
           }

@@ -406,7 +406,7 @@ export class YouTrackWorkspace {
     });
     const binding = this.store.getThreadBinding(threadId);
     const issues = this.store.listThreadIssues(threadId);
-    return { scope, binding, issues };
+    return { projectId: resolvedProjectId, scope, binding, issues };
   }
 
   async setThreadBinding(args: {

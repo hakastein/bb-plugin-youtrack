@@ -158,6 +158,14 @@ describe("YouTrack resolver and parsers", () => {
     expect(resolveBbProjectForIssue("personal", "HOME-1", store)).toBeNull();
   });
 
+  it("leaves the BB project unresolved when several projects map to the whole instance", () => {
+    store.setProjectMapping("proj_a", "work", []);
+    store.setProjectMapping("proj_b", "work", []);
+    store.setProjectMapping("proj_ops", "work", ["OPS"]);
+    expect(resolveBbProjectForIssue("work", "OPS-12", store)).toBe("proj_ops");
+    expect(resolveBbProjectForIssue("work", "DEV-12", store)).toBeNull();
+  });
+
   it("formats compact @-mention context with truncation and related links", () => {
     const detail: YouTrackIssueDetail = {
       instanceId: "work",

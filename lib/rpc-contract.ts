@@ -197,6 +197,7 @@ export const rpcContract = defineRpcContract({
       })
       .strict(),
     output: z.object({
+      projectId: z.string().nullable(),
       scope: resolvedThreadScopeSchema.nullable(),
       binding: threadBindingSchema.nullable(),
       issues: z.array(threadIssueLinkSchema),

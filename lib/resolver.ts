@@ -271,7 +271,7 @@ export function resolveThreadScope(args: {
   return null;
 }
 
-// Prefers an exact project-code mapping over an instance-wide wildcard mapping.
+// Prefers an exact project-code mapping, then the only instance-wide mapping.
 export function resolveBbProjectForIssue(
   instanceId: string,
   issueId: string,
@@ -286,8 +286,8 @@ export function resolveBbProjectForIssue(
   );
   if (exact) return exact.bbProjectId;
 
-  const wildcard = mappings.find((m) => m.projectShortNames.length === 0);
-  return wildcard?.bbProjectId ?? mappings[0]!.bbProjectId;
+  const wildcards = mappings.filter((m) => m.projectShortNames.length === 0);
+  return wildcards.length === 1 ? wildcards[0]!.bbProjectId : null;
 }
 
 export function formatMentionContext(detail: YouTrackIssueDetail): string {
