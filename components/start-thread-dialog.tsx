@@ -21,7 +21,7 @@ import { formatError } from "@/lib/resolver";
 import type { rpcContract } from "@/lib/rpc-contract";
 import {
   attachStartThreadIssueMentions,
-  renderStartThreadPrompt,
+  renderStartThreadDraft,
 } from "@/lib/start-thread-template";
 import type { YouTrackIssueDetail } from "@/lib/types";
 
@@ -51,7 +51,7 @@ export function StartThreadDialog({
 
   const customTemplate = pluginState?.startThreadSettings.promptTemplate ?? null;
   const initialPrompt = useMemo(
-    () => renderStartThreadPrompt(issue, customTemplate),
+    () => renderStartThreadDraft(issue, customTemplate),
     [issue, customTemplate],
   );
 

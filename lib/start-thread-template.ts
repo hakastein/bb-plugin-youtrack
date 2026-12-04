@@ -153,6 +153,15 @@ export function renderStartThreadPrompt(
     .trim();
 }
 
+// A draft ending in an @-token opens the composer's mention menu on load; the trailing space keeps it closed.
+export function renderStartThreadDraft(
+  issue: YouTrackIssueDetail,
+  customTemplate?: string | null,
+): string {
+  const prompt = renderStartThreadPrompt(issue, customTemplate);
+  return /@\S+$/.test(prompt) ? `${prompt} ` : prompt;
+}
+
 function escapeRegExp(value: string): string {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }

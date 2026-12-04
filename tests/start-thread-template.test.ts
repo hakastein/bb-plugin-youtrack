@@ -5,6 +5,7 @@ import {
   SAMPLE_START_THREAD_ISSUE,
   attachStartThreadIssueMentions,
   getEffectiveStartThreadTemplate,
+  renderStartThreadDraft,
   renderStartThreadPrompt,
 } from "../lib/start-thread-template";
 
@@ -14,6 +15,10 @@ describe("start-thread prompt template", () => {
     expect(getEffectiveStartThreadTemplate(null)).toBe("Implement {{mention}}");
     expect(getEffectiveStartThreadTemplate("   ")).toBe("Implement {{mention}}");
     expect(renderStartThreadPrompt(SAMPLE_START_THREAD_ISSUE)).toBe("Implement @DEV-123");
+    expect(renderStartThreadDraft(SAMPLE_START_THREAD_ISSUE)).toBe("Implement @DEV-123 ");
+    expect(renderStartThreadDraft(SAMPLE_START_THREAD_ISSUE, "{{mention}}: {{summary}}")).toBe(
+      "@DEV-123: Fix OAuth callback redirect",
+    );
   });
 
   it("renders built-in issue placeholders and custom fields case-insensitively", () => {
