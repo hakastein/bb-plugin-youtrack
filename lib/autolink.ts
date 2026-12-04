@@ -89,6 +89,22 @@ export function buildIssueCodeRegex(projectShortNames: readonly string[]): RegEx
   return new RegExp(`(?<![A-Za-z0-9_])((?:${alternation})-\\d+)(?![A-Za-z0-9_])`, "g");
 }
 
+// Accepts <baseUrl>/issue/KEY with an optional trailing slug segment.
+export function parseTrackerIssueHref(href: string, baseUrl: string): string | null {
+  let url: URL;
+  let base: URL;
+  try {
+    url = new URL(href);
+    base = new URL(baseUrl);
+  } catch {
+    return null;
+  }
+  if (url.host !== base.host) return null;
+  const match = url.pathname.match(/^(.*)\/issue\/([A-Za-z][A-Za-z0-9_]*-\d+)(?:\/[^/]*)?\/?$/);
+  if (!match || match[1] !== base.pathname.replace(/\/+$/, "")) return null;
+  return match[2]!.toUpperCase();
+}
+
 export class AutolinkBridge {
   private activeScope: ActiveAutolinkScope | null = null;
   private readonly scopeListeners = new Set<ScopeListener>();
@@ -203,10 +219,30 @@ function resolveScanRoots(root: HTMLElement): HTMLElement[] {
   );
 }
 
+function markAutolink(link: HTMLElement, issueId: string, scope: ActiveAutolinkScope): void {
+  link.classList.add("bb-yt-autolink");
+  link.setAttribute("data-bb-youtrack-link", issueId);
+  link.setAttribute("data-bb-youtrack-instance", scope.instanceId);
+  link.setAttribute("data-bb-youtrack-thread", scope.threadId);
+}
+
+function releaseAdoptedLink(link: HTMLElement): void {
+  link.classList.remove("bb-yt-autolink");
+  if (link.classList.length === 0) link.removeAttribute("class");
+  link.removeAttribute("data-bb-youtrack-link");
+  link.removeAttribute("data-bb-youtrack-instance");
+  link.removeAttribute("data-bb-youtrack-thread");
+  link.removeAttribute("data-bb-youtrack-adopted");
+}
+
 export function unwrapAutolinks(root: ParentNode): void {
   const links = root.querySelectorAll<HTMLElement>("[data-bb-youtrack-link]");
   const parents = new Set<Node>();
   for (const link of links) {
+    if (link.hasAttribute("data-bb-youtrack-adopted")) {
+      releaseAdoptedLink(link);
+      continue;
+    }
     const parent = link.parentNode;
     if (!parent) continue;
     const doc = link.ownerDocument ?? document;
@@ -267,16 +303,13 @@ export function linkifySubtree(
       }
 
       const link = doc.createElement("a");
-      link.className = "bb-yt-autolink";
       link.textContent = issueId;
       if (hasSafeHttpUrl) {
         link.href = `${baseUrl}/issue/${encodeURIComponent(issueId)}`;
         link.target = "_blank";
         link.rel = "noopener noreferrer";
       }
-      link.setAttribute("data-bb-youtrack-link", issueId);
-      link.setAttribute("data-bb-youtrack-instance", scope.instanceId);
-      link.setAttribute("data-bb-youtrack-thread", scope.threadId);
+      markAutolink(link, issueId, scope);
       frag.appendChild(link);
 
       lastIndex = index + issueId.length;
@@ -293,6 +326,26 @@ export function linkifySubtree(
   }
 
   return linkedCount;
+}
+
+// Takes over existing anchors that already point at an issue on the active instance.
+export function adoptTrackerLinks(
+  root: ParentNode,
+  scope: ActiveAutolinkScope,
+  collectedIds?: Set<string>,
+): number {
+  let adoptedCount = 0;
+  for (const anchor of root.querySelectorAll<HTMLAnchorElement>("a[href]")) {
+    if (anchor.hasAttribute("data-bb-youtrack-link")) continue;
+    if (shouldSkipElement(anchor.parentElement)) continue;
+    const issueId = parseTrackerIssueHref(anchor.href, scope.baseUrl);
+    if (!issueId) continue;
+    markAutolink(anchor, issueId, scope);
+    anchor.setAttribute("data-bb-youtrack-adopted", "");
+    adoptedCount += 1;
+    collectedIds?.add(issueId);
+  }
+  return adoptedCount;
 }
 
 interface TooltipController {
@@ -570,6 +623,7 @@ export function mountYouTrackAutolink(options: MountAutolinkOptions): () => void
     if (!regex) return;
     const foundIds = new Set<string>();
     for (const scanRoot of resolveScanRoots(root)) {
+      adoptTrackerLinks(scanRoot, scope, foundIds);
       linkifySubtree(scanRoot, scope, regex, foundIds);
     }
     if (foundIds.size > 0) {
@@ -664,9 +718,10 @@ export function mountYouTrackAutolink(options: MountAutolinkOptions): () => void
   });
   observer.observe(root, { childList: true, subtree: true, characterData: true });
 
-  root.addEventListener("click", onClick);
+  // Capture phase: adopted anchors may carry the host's own click handlers deeper in the tree.
+  root.addEventListener("click", onClick, true);
   root.addEventListener("auxclick", onAuxClick);
-  root.addEventListener("keydown", onKeyDown);
+  root.addEventListener("keydown", onKeyDown, true);
   root.addEventListener("mouseover", onPointerOver);
   root.addEventListener("focusin", onPointerOver);
   root.addEventListener("mouseout", onPointerOut);
@@ -694,9 +749,9 @@ export function mountYouTrackAutolink(options: MountAutolinkOptions): () => void
     tooltip.dispose();
     observer.disconnect();
     unsubscribeScope();
-    root.removeEventListener("click", onClick);
+    root.removeEventListener("click", onClick, true);
     root.removeEventListener("auxclick", onAuxClick);
-    root.removeEventListener("keydown", onKeyDown);
+    root.removeEventListener("keydown", onKeyDown, true);
     root.removeEventListener("mouseover", onPointerOver);
     root.removeEventListener("focusin", onPointerOver);
     root.removeEventListener("mouseout", onPointerOut);

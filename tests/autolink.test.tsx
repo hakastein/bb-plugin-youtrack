@@ -10,6 +10,7 @@ import {
   AutolinkBridge,
   buildIssueCodeRegex,
   mountYouTrackAutolink,
+  parseTrackerIssueHref,
 } from "../lib/autolink";
 import { rpcContract, type PluginState } from "../lib/rpc-contract";
 
@@ -217,6 +218,84 @@ describe("YouTrack DOM autolinkifier", () => {
     dispose();
     expect(container.querySelectorAll("[data-bb-youtrack-link]")).toHaveLength(0);
     expect(document.querySelector("[data-bb-youtrack-tooltip]")).toBeNull();
+  });
+
+  it("adopts existing anchors to tracker issues, overrides host link handlers, and restores them on unwrap", () => {
+    const bridge = new AutolinkBridge();
+    const openedInPanel = vi.fn(() => true);
+    bridge.registerPanelOpener("thr_1", openedInPanel);
+    const prefetched = vi.fn();
+    bridge.setIssuePrefetcher(prefetched);
+    bridge.setActiveScope({
+      threadId: "thr_1",
+      instanceId: "work",
+      baseUrl: "https://youtrack.example.com",
+      projectShortNames: ["DEV"],
+    });
+
+    const container = document.createElement("div");
+    container.innerHTML = `
+      <p id="host"><a id="tracker" class="md-link" href="https://youtrack.example.com/issue/DEV-55/fix-thing" target="_blank">the task</a></p>
+      <a id="foreign-project" href="https://youtrack.example.com/issue/ops-7">ops</a>
+      <a id="other-host" href="https://example.com/issue/DEV-56">DEV-56</a>
+      <a id="board" href="https://youtrack.example.com/agiles/1-2">board</a>
+      <pre><a id="in-pre" href="https://youtrack.example.com/issue/DEV-57">DEV-57</a></pre>
+    `;
+    document.body.appendChild(container);
+    const hostHandler = vi.fn((event: Event) => event.preventDefault());
+    container.querySelector("#host")!.addEventListener("click", hostHandler);
+
+    vi.useFakeTimers();
+    const dispose = mountYouTrackAutolink({
+      bridge,
+      root: container,
+      signal: new AbortController().signal,
+    });
+
+    const tracker = container.querySelector<HTMLAnchorElement>("#tracker")!;
+    expect(tracker.getAttribute("data-bb-youtrack-link")).toBe("DEV-55");
+    expect(tracker.getAttribute("data-bb-youtrack-instance")).toBe("work");
+    expect(tracker.classList.contains("bb-yt-autolink")).toBe(true);
+    expect(tracker.href).toBe("https://youtrack.example.com/issue/DEV-55/fix-thing");
+    expect(tracker.textContent).toBe("the task");
+    expect(
+      container.querySelector("#foreign-project")?.getAttribute("data-bb-youtrack-link"),
+    ).toBe("OPS-7");
+    expect(container.querySelector("#other-host")?.hasAttribute("data-bb-youtrack-link")).toBe(
+      false,
+    );
+    expect(container.querySelector("#board")?.hasAttribute("data-bb-youtrack-link")).toBe(false);
+    expect(container.querySelector("#in-pre")?.hasAttribute("data-bb-youtrack-link")).toBe(false);
+
+    vi.advanceTimersByTime(250);
+    expect(prefetched).toHaveBeenCalledWith("work", ["DEV-55", "OPS-7"]);
+
+    const plainClick = new MouseEvent("click", { bubbles: true, cancelable: true, button: 0 });
+    tracker.dispatchEvent(plainClick);
+    expect(plainClick.defaultPrevented).toBe(true);
+    expect(hostHandler).not.toHaveBeenCalled();
+    expect(openedInPanel).toHaveBeenCalledWith("work", "DEV-55");
+
+    bridge.setActiveScope(null);
+    expect(tracker.outerHTML).toBe(
+      '<a id="tracker" class="md-link" href="https://youtrack.example.com/issue/DEV-55/fix-thing" target="_blank">the task</a>',
+    );
+    expect(container.querySelectorAll("[data-bb-youtrack-link]")).toHaveLength(0);
+
+    dispose();
+  });
+
+  it("parses tracker issue hrefs only under the instance base path", () => {
+    const base = "https://yt.example.com/youtrack/";
+    expect(parseTrackerIssueHref("https://yt.example.com/youtrack/issue/DEV-1", base)).toBe(
+      "DEV-1",
+    );
+    expect(
+      parseTrackerIssueHref("http://yt.example.com/youtrack/issue/DEV-1/slug?tab=1#c", base),
+    ).toBe("DEV-1");
+    expect(parseTrackerIssueHref("https://yt.example.com/issue/DEV-1", base)).toBeNull();
+    expect(parseTrackerIssueHref("https://yt.example.com/youtrack/issue/DEV-1/a/b", base)).toBeNull();
+    expect(parseTrackerIssueHref("not a url", base)).toBeNull();
   });
 
   it("skips sidebar/navigation regions and scopes scanning to <main> when present", () => {

@@ -1,6 +1,6 @@
 {
   "name": "bb-plugin-youtrack",
-  "version": "0.3.1",
+  "version": "0.3.2",
   "type": "module",
   "description": "Multi-instance YouTrack integration for BB with thread links, @-mentions, issue autolinks, AI summaries, and a read-only issue browser.",
   "license": "MIT",
